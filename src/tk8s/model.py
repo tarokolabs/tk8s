@@ -12,6 +12,9 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 Role = Literal["control-plane", "worker"]
+# multi-host node network: macvlan gives every container its own MAC; ipvlan shares the parent
+# interface's MAC, for hosts whose virtual switch rejects frames from other MACs
+Driver = Literal["macvlan", "ipvlan"]
 NODE_NAME = r"^[a-z][a-z0-9-]*$"
 CLUSTER_NAME = r"^[a-z][a-z0-9-]{0,15}$"
 MEMORY = r"^[0-9]+[gm]$"
@@ -57,6 +60,7 @@ class UserNetwork(Strict):
     vip: IPv4Address | None = None
     range: str | None = Field(default=None, pattern=RANGE)  # multi-host: A-B on the hosts' LAN
     router_hosts: list[str] | None = None  # multi-host: where the router container(s) run
+    driver: Driver | None = None  # multi-host: how the containers sit on the LAN
 
 
 class UserSpec(Strict):
@@ -135,6 +139,7 @@ class Network(Strict):
     # the LoadBalancer address reserved for the clustermesh-apiserver (its own LB-IPAM pool);
     # None on a cluster created before Cluster Mesh support
     mesh: IPv4Address | None = None
+    driver: Driver | None = None  # multi-host only; None (a file from before it) means macvlan
 
     @model_validator(mode="after")
     def _vip_follows_ha(self) -> Network:
@@ -244,6 +249,11 @@ class Cluster(Strict):
     @property
     def multi_host(self) -> bool:
         return self.spec.hosts is not None
+
+    @property
+    def driver(self) -> Driver:
+        """The multi-host node network driver; a cluster.yaml from before the field is macvlan."""
+        return self.spec.network.driver or "macvlan"
 
     @property
     def host_names(self) -> list[str]:

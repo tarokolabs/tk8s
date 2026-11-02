@@ -78,6 +78,10 @@ Create flags:
                          comma-separated, the end may be a last octet (192.168.1.64-70,
                          192.168.1.80-89); router, nodes, the operator's shim, the 6th from
                          the end for Cluster Mesh, the last 5 as the LoadBalancer pool
+  --driver macvlan|ipvlan
+                         multi-host node network (default macvlan: every container has its own
+                         MAC; ipvlan: all share the host's, for a virtual switch that rejects
+                         other MACs, e.g. VMware without MAC spoofing)
   --mode NAME            a named topology, printed expanded under [plan]; cannot be combined
                          with --control-planes/--workers/--ha/--routers/--defer-join/-f:
                            lab   --control-planes 1 --workers 2 --ha proxy --routers 1

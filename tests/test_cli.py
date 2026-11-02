@@ -960,3 +960,14 @@ def test_verbose_adds_the_command_lines_and_quiet_is_gone(
     assert rc != 0 and "unrecognized arguments: --quiet" in out
     rc, out = run(capsys, "--help")
     assert "-v, --verbose" in out and "--quiet" not in out
+
+
+def test_driver_flag_needs_hosts_and_reaches_the_plan(
+    capsys: pytest.CaptureFixture[str], data_dir: Path
+) -> None:
+    rc, out = run(capsys, "create", "cluster", "demo", "--driver", "ipvlan", "--dry-run")
+    assert rc == 1 and "--driver needs --hosts" in out
+    rc, out = run(capsys, "create", "cluster", "demo", "--driver", "bridge", "--dry-run")
+    assert rc != 0 and "invalid choice" in out
+    rc, out = run(capsys, "--help")
+    assert "--driver macvlan|ipvlan" in out

@@ -579,3 +579,29 @@ def test_a_segment_may_be_a_single_address() -> None:
     assert c.spec.network.range == full
     assert c.spec.network.lb_range == "192.168.1.85-192.168.1.88,192.168.1.90"
     assert c.spec.network.mesh == ip(84)
+
+
+def test_multi_host_driver_defaults_to_macvlan_and_records_ipvlan() -> None:
+    c = resolved(multi_user(), lans=MULTI_LANS, operator="op")
+    assert c.spec.network.driver == "macvlan"
+    u = multi_user()
+    assert u.spec.network is not None
+    net = u.spec.network.model_copy(update={"driver": "ipvlan"})
+    u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
+    assert resolved(u, lans=MULTI_LANS, operator="op").spec.network.driver == "ipvlan"
+    single = model.UserCluster(
+        metadata=model.Metadata(name="demo"),
+        spec=model.UserSpec(nodes=[cp()], network=model.UserNetwork(driver="ipvlan")),
+    )
+    with pytest.raises(PlanError, match=r"spec\.network\.driver needs spec\.hosts"):
+        resolved(single)
+
+
+def test_resume_with_another_driver_is_refused() -> None:
+    existing = resolved(multi_user(), lans=MULTI_LANS, operator="op")
+    u = multi_user()
+    assert u.spec.network is not None
+    net = u.spec.network.model_copy(update={"driver": "ipvlan"})
+    u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
+    with pytest.raises(PlanError, match=r"another placement or range"):
+        resolved(u, existing=existing, lans=MULTI_LANS, operator="op")

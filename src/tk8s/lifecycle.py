@@ -156,7 +156,7 @@ def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
     )
     if c.multi_host:
         shim = f"  shim {net.shim}" if net.shim is not None else ""
-        ctx.say(f"             range {net.range}{shim}")
+        ctx.say(f"             range {net.range}{shim}  driver {c.driver}")
     if c.multi_host:
         describe_hosts(ctx, c)
     ctx.say("Nodes:")

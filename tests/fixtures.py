@@ -102,6 +102,7 @@ spec:
       - b
     shim: 192.168.1.67
     mesh: 192.168.1.84
+    driver: macvlan
   nodes:
     - role: control-plane
       name: demo-control-plane-1

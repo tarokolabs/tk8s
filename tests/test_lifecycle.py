@@ -843,3 +843,15 @@ def test_describe_mesh_queries_a_degraded_multi_host_cluster(
     section = [line for line in hosts["a"].lines[i:] if not line.startswith("  $")][:8]
     assert "    unavailable (cluster is not running)" not in section
     assert "    none (no Service annotated service.cilium.io/global)" in section
+
+
+def test_describe_names_the_driver_of_a_multi_host_cluster(
+    multi_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = multi_ctx
+    c = multi_on_disk(ctx, hosts)
+    lifecycle.describe(ctx, c, None)
+    line = (
+        "             range 192.168.1.64-192.168.1.70,192.168.1.80-192.168.1.89  shim 192.168.1.67"
+    )
+    assert f"{line}  driver macvlan" in hosts["a"].lines

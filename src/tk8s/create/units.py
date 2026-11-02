@@ -27,6 +27,12 @@ def mac(ip: IPv4Address) -> str:
     return "02:54:4b:" + ":".join(f"{b:02x}" for b in ip.packed[1:])
 
 
+def own_mac(c: model.Cluster) -> bool:
+    """Whether each container gets a fixed MAC of its own: macvlan on several hosts. ipvlan
+    containers share the parent interface's MAC, and a bridge network needs none."""
+    return c.multi_host and c.driver == "macvlan"
+
+
 def shim_name(cluster: str) -> str:
     """The host's macvlan shim interface, within the kernel's 15 characters."""
     if len(cluster) <= 10:
@@ -79,7 +85,9 @@ def render(
             p.home,
             "cluster-macvlan.network",
             cluster=c.name,
+            driver=c.driver,
             parent=me.iface,
+            mode_opt="\nOptions=mode=l2" if c.driver == "ipvlan" else "",
             nodes=net.nodes,
             gateway=net.gateway,
             router_ip=net.router,
@@ -138,7 +146,7 @@ def render(
             router_ip=r.ip,
             router_image=router.image(v),
             state_dir=state,
-            mac_arg=f" --mac-address {mac(r.ip)}" if c.multi_host else "",
+            mac_arg=f" --mac-address {mac(r.ip)}" if own_mac(c) else "",
             dns=MACVLAN_DNS if c.multi_host else "",
         )
     if me is not None:
@@ -173,7 +181,7 @@ def render(
             cpu=n.cpu,
             memory=n.memory,
             node_mounts=node_mounts,
-            mac_arg=f" --mac-address {mac(n.ip)}" if c.multi_host else "",
+            mac_arg=f" --mac-address {mac(n.ip)}" if own_mac(c) else "",
             dns=MACVLAN_DNS if c.multi_host else "",
         )
     # routes (and the shim) belong to the operator: the one machine that talks to the cluster
@@ -255,6 +263,8 @@ def render_routes_macvlan(ctx: Context, c: model.Cluster, me: model.Host) -> str
         cluster=c.name,
         shim=shim,
         iface=me.iface,
+        driver=c.driver,
+        shim_mode="l2" if c.driver == "ipvlan" else "bridge",
         shim_ip=net.shim,
         range_routes="".join(
             f"\nExecStart=ip route replace {px} dev {shim} src {net.shim}" for px in prefixes

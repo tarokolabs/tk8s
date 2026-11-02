@@ -264,3 +264,14 @@ def test_mesh_status_round_trips_through_dumps() -> None:
     assert "mesh:\n    - b\n    - c" in text
     again = model.load_text(text)
     assert again.status is not None and again.status.mesh == ["b", "c"]
+
+
+def test_network_driver_is_absent_on_a_single_host_and_recorded_on_several() -> None:
+    c = model.load_text(GOOD)
+    assert c.spec.network.driver is None and c.driver == "macvlan"
+    m = model.load_text(MULTI_YAML)
+    assert m.spec.network.driver == "macvlan" and m.driver == "macvlan"  # the fixture says so
+    text = model.dumps(m).replace("driver: macvlan", "driver: ipvlan")
+    assert model.load_text(text).driver == "ipvlan"
+    old = model.load_text(model.dumps(m).replace("    driver: macvlan\n", ""))  # pre-driver file
+    assert old.spec.network.driver is None and old.driver == "macvlan"

@@ -549,3 +549,24 @@ def test_multi_host_routes_reach_every_other_nodes_pods_through_the_shim(
     unit = units.render(ctx, ctx.cluster, "a")[ctx.paths.systemd_dir / "demo-routes.service"]
     assert "ExecStart=ip route replace 10.244.1.0/24 via 192.168.1.69 dev tk8s-demo\n" in unit
     assert "ExecStop=-ip route del 10.244.4.0/24 via 192.168.1.81 dev tk8s-demo\n" in unit
+
+
+def test_ipvlan_network_shares_the_parents_mac_and_the_shim_follows(
+    multi_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    """ipvlan is for hosts whose virtual switch rejects frames from extra MACs (VMware, Hyper-V,
+    OpenStack with port security): every container keeps the parent interface's MAC."""
+    ctx, _ = multi_ctx
+    c = ctx.require_cluster()
+    net = c.spec.network.model_copy(update={"driver": "ipvlan"})
+    ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"network": net})})
+    by = {hf.name: hf for hf in units.per_host(ctx)}
+    a = by["a"].files
+    network = a[UNIT_DIR / "demo.network"]
+    assert "Driver=ipvlan\nOptions=parent=ens18\nOptions=mode=l2\n" in network
+    assert "Options=no_default_route=true\nPodmanArgs=--route 0.0.0.0/0,192.168.1.64\n" in network
+    assert "mac-address" not in a[UNIT_DIR / "demo-control-plane-1.container"]
+    assert "mac-address" not in a[UNIT_DIR / "demo-router-1.container"]
+    routes = a[SYSTEMD / "demo-routes.service"]
+    assert "ExecStart=-ip link add tk8s-demo link ens18 type ipvlan mode l2\n" in routes
+    assert "ExecStart=ip addr replace 192.168.1.67/32 dev tk8s-demo\n" in routes

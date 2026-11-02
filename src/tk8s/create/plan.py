@@ -86,6 +86,8 @@ def validate_hosts(u: model.UserCluster) -> None:
     if s.hosts is None:
         if any(g.host not in (None, "auto") for g in s.nodes) or (net and net.router_hosts):
             raise PlanError("host placement (host:, router_hosts) needs spec.hosts")
+        if net is not None and net.driver is not None:
+            raise PlanError("spec.network.driver needs spec.hosts")
         return
     if s.gvisor:
         raise PlanError("gvisor is not supported on a multi-host cluster yet")
@@ -379,6 +381,7 @@ def network_multi(
     routers: Literal[1, 2] | None,
     alloc: Allocation,
     router_hosts: list[str],
+    driver: model.Driver = "macvlan",
 ) -> model.Network:
     """The LAN is the node subnet and its gateway the router's upstream; the index still picks
     the pod and service subnets and the VIP."""
@@ -393,6 +396,7 @@ def network_multi(
             "router_hosts": router_hosts,
             "shim": alloc.shim,
             "mesh": alloc.mesh,
+            "driver": driver,
         }
     )
 
@@ -471,7 +475,15 @@ def resolve(
         shim = any(h.ssh is None for h in s.hosts)
         alloc = allocate(pool, shim=shim, routers=want_routers, nodes=sum(g.count for g in s.nodes))
         net = network_multi(
-            index, first, rng, s.network.ha, s.network.vip, want_routers, alloc, router_hosts
+            index,
+            first,
+            rng,
+            s.network.ha,
+            s.network.vip,
+            want_routers,
+            alloc,
+            router_hosts,
+            s.network.driver or "macvlan",
         )
         nodes = expand_nodes(u.metadata.name, s.nodes, index, ips=alloc.nodes, hosts=placed)
         hosts = [model.Host(name=h.name, ssh=h.ssh, iface=lans[h.name].iface) for h in s.hosts]
@@ -525,7 +537,12 @@ def check_resume(
             f"rerun with the same --hosts, or delete it first: tkctl delete cluster {name}"
         )
     same = [(n.name, n.ip, n.host) for n in was.nodes] == [(n.name, n.ip, n.host) for n in nodes]
-    if not same or was.network.router_hosts != net.router_hosts or was.network.range != net.range:
+    if (
+        not same
+        or was.network.router_hosts != net.router_hosts
+        or was.network.range != net.range
+        or (was.network.driver or "macvlan") != net.driver
+    ):
         raise PlanError(
             f"cluster {name} is being created with another placement or range; rerun with the "
             f"same flags, or delete it first: tkctl delete cluster {name}"
