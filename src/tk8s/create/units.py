@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network, summarize_address_range
 from pathlib import Path
 
-from .. import model
+from .. import model, podman
 from ..host import Host
 from ..phases import Context, Phase
 from ..render import template
@@ -334,11 +334,12 @@ def render_bridge_routes(
     for ip in pool:
         routes.append(f"ip route replace {ip}/32 {hops}")
         routes_stop.append(f"ip route del {ip}/32")
+    after = [f"{c.name}-underlay.service", *containers]  # the underlay first, always
     files[p.systemd_dir / f"{c.name}-routes.service"] = template(
         p.home,
         "routes-bridge.service",
         cluster=c.name,
-        after=f"After={' '.join(containers)}\nWants={' '.join(containers)}\n" if containers else "",
+        after=f"After={' '.join(after)}\nWants={' '.join(after)}\n",
         start=_exec(routes, "ExecStart="),
         stop=_exec(list(reversed(routes_stop)), "ExecStop=-"),
     )
@@ -379,10 +380,17 @@ def routes_current(ctx: Context, c: model.Cluster) -> bool:
 
 def write_routes(ctx: Context, c: model.Cluster) -> None:
     """The route units rendered again (the pod CIDRs changed) on the hosts that have one, then
-    reloaded and restarted so the routes follow."""
+    reloaded and restarted so the routes follow; a bridge host's go through reconcile (the old
+    unit's ExecStop first)."""
     for hf in per_host(ctx, c):
         paths = route_units(c, hf.files)
         if not paths:
+            continue
+        if c.is_bridge:
+            stale = stop_changed_route_units(ctx, c, hf)
+            for path in paths:
+                hf.host.write(path, hf.files[path], sudo=needs_sudo(ctx, path))
+            start_route_units(ctx, c, hf, stale)
             continue
         for path in paths:
             hf.host.write(path, hf.files[path], sudo=needs_sudo(ctx, path))
@@ -528,13 +536,46 @@ def done(ctx: Context, cluster: model.Cluster | None = None) -> bool:
     return not stale_links(ctx, cluster)
 
 
+def stop_changed_route_units(ctx: Context, c: model.Cluster, hf: HostFiles) -> list[Path]:
+    """driver bridge: a host's route units undo their own work in ExecStop, so a unit whose
+    content is about to change is stopped while systemd still holds the old file (the exact
+    cleanup of the old topology). Returns what was stopped, for start_route_units."""
+    if not c.is_bridge:
+        return []
+    stale = [
+        path
+        for path in route_units(c, hf.files)
+        if hf.host.read(path, sudo=needs_sudo(ctx, path)) != hf.files[path]
+        and hf.host.is_active(path.name)
+    ]
+    for path in stale:
+        hf.host.run(["systemctl", "stop", path.name], sudo=True)
+    return stale
+
+
+def start_route_units(ctx: Context, c: model.Cluster, hf: HostFiles, stale: list[Path]) -> None:
+    """The rewritten units reloaded and started again; the routes unit only once the host's
+    bridge exists (its routes point into it; add node starts it after the first node)."""
+    if not stale:
+        return
+    hf.host.run(["systemctl", "daemon-reload"], sudo=True)
+    bridged = podman.exists(ctx.on(hf.host), "network", c.name)
+    for path in stale:
+        if path.name.endswith("-routes.service") and not bridged:
+            continue
+        hf.host.run(["systemctl", "start", path.name], sudo=True)
+
+
 def run(ctx: Context, cluster: model.Cluster | None = None) -> None:
     for hf in per_host(ctx, cluster):
+        c = cluster or ctx.require_cluster()
+        stale = stop_changed_route_units(ctx, c, hf)
         for path, content in hf.files.items():
             mode = 0o755 if path.suffix == ".script" else 0o644
             hf.host.write(path, content, sudo=needs_sudo(ctx, path), mode=mode)
         for path, target in hf.links.items():
             hf.host.symlink(path, target)
+        start_route_units(ctx, c, hf, stale)
     for name, h in ctx.node_hosts():
         c = cluster or ctx.require_cluster()
         for path in _stale_links_on(ctx, c, h, name if c.multi_host else None):

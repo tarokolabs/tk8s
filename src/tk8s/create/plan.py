@@ -647,6 +647,12 @@ def check_resume(
                 f"cluster.yaml says host {h.name} on {old.iface}, the host now says {h.iface}; "
                 f"delete the cluster and create it again"
             )
+        if old is not None and old.address is not None and old.address != h.address:
+            # the other hosts route to it by this address
+            raise PlanError(
+                f"host {h.name} was at {old.address}, it is at {h.address} now; "
+                f"delete the cluster and create it again"
+            )
     if [(h.name, h.ssh) for h in was.hosts] != [(h.name, h.ssh) for h in hosts]:
         raise PlanError(
             f"cluster {name} is being created on hosts {', '.join(h.name for h in was.hosts)}; "

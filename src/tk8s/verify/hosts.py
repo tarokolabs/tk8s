@@ -69,6 +69,8 @@ def check_hosts(r: Report) -> None:
             addr = h.run(["ip", "-o", "-4", "addr", "show", "dev", shim], capture=True, check=False)
             if f"inet {c.spec.network.shim}/32" not in addr.stdout:
                 trouble.append(f"{name}: shim {shim} has no address (want {c.spec.network.shim})")
+    if c.is_bridge and all(h is not r.ctx.host for _, h in r.ctx.node_hosts()):
+        trouble += _bridge_trouble(c, "operator", r.ctx.host)
     n = len(r.ctx.node_hosts())
     if trouble:
         r.ng("hosts", "; ".join(trouble))

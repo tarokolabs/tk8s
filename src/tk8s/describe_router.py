@@ -9,7 +9,7 @@ from .phases import Context
 
 def describe_router(ctx: Context, c: model.Cluster, state: str) -> None:
     net = c.spec.network
-    two = len(c.routers) == 2
+    two = net.routers == 2  # a VRRP pair; a bridge cluster has one router per host instead
     first = c.routers[0]
     ctx.say("Router:")
     if c.is_bridge:

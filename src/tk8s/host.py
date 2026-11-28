@@ -542,6 +542,10 @@ class FakeHost(Host):
             for path in map(Path, a[2:]):
                 self.files.pop(path, None)
                 self.dirs.discard(path)
+                if a[1] == "-rf":
+                    for p in [f for f in self.files if path in f.parents]:
+                        del self.files[p]
+                    self.dirs -= {d for d in self.dirs if path in d.parents}
         elif a[:3] == ["nft", "delete", "table"] and len(a) == 5:
             self.nft.discard(f"{a[3]} {a[4]}")
         elif a[:3] == ["ip", "route", "del"] and len(a) > 3:

@@ -215,7 +215,21 @@ def units_done(ctx: Context) -> bool:
     return not any(ctx.host.exists(path) for path in unit_paths(ctx))
 
 
+def replay_dead_underlay(ctx: Context) -> None:
+    """A bridge underlay unit that is not active undid nothing when the target stopped (it
+    failed half way, or was stopped by hand): its ExecStop lines are the exact cleanup of what
+    it set up, run them before the file goes."""
+    path = ctx.paths.systemd_dir / f"{ctx.cluster_name}-underlay.service"
+    text = ctx.host.read(path, sudo=True)
+    if not text or ctx.host.is_active(path.name):
+        return
+    for line in text.splitlines():
+        if line.startswith("ExecStop=-"):
+            ctx.host.run(line.removeprefix("ExecStop=-").split(), sudo=True, check=False)
+
+
 def units_run(ctx: Context) -> None:
+    replay_dead_underlay(ctx)
     ctx.host.run(["rm", "-rf", *(str(path) for path in unit_paths(ctx))], sudo=True)
     ctx.host.run(["systemctl", "daemon-reload"], sudo=True)
     ctx.host.run(
@@ -291,11 +305,11 @@ def subnets(ctx: Context) -> list[str]:
     if ctx.cluster is None:
         return []
     net = ctx.cluster.spec.network
-    first = ctx.cluster.first_control_plane.name  # its /24 has no route of its own
+    first = ctx.cluster.first_control_plane.name  # its /24 has no route of its own (not bridge)
     nodes = [
         str(n.pod_cidr)
         for n in ctx.cluster.spec.nodes
-        if n.pod_cidr is not None and n.name != first
+        if n.pod_cidr is not None and (n.name != first or ctx.cluster.is_bridge)
     ]
     out = [str(net.pods), str(net.services), *nodes]
     if ctx.cluster.is_bridge:
@@ -315,10 +329,7 @@ def table_present(ctx: Context) -> bool:
     c = ctx.cluster
     if c is not None and not c.is_bridge:
         return False
-    if c is None:
-        net = ctx.host.read(ctx.paths.unit_dir / name / f"{name}.network")
-        if not net or "Driver=bridge" not in net:
-            return False
+    # without cluster.yaml the table's name is evidence enough: only tkctl makes tk8s-<name>
     r = ctx.host.run(
         ["nft", "list", "table", "ip", nft_table(name)], sudo=True, capture=True, check=False
     )

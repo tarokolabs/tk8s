@@ -646,8 +646,8 @@ ExecStop=-ip route del 172.25.0.0/24 via 192.168.1.254
 [Unit]
 Description=tk8s cluster bridge host routes
 PartOf=bridge.target
-After=bridge-router-1.service bridge-control-plane-1.service bridge-worker-1.service
-Wants=bridge-router-1.service bridge-control-plane-1.service bridge-worker-1.service
+After=bridge-underlay.service bridge-router-1.service bridge-control-plane-1.service bridge-worker-1.service
+Wants=bridge-underlay.service bridge-router-1.service bridge-control-plane-1.service bridge-worker-1.service
 
 [Service]
 Type=oneshot
@@ -1046,8 +1046,8 @@ ExecStop=-ip route del 172.24.0.0/24 via 192.168.1.254
 [Unit]
 Description=tk8s cluster bridge host routes
 PartOf=bridge.target
-After=bridge-router-2.service bridge-control-plane-2.service bridge-worker-2.service
-Wants=bridge-router-2.service bridge-control-plane-2.service bridge-worker-2.service
+After=bridge-underlay.service bridge-router-2.service bridge-control-plane-2.service bridge-worker-2.service
+Wants=bridge-underlay.service bridge-router-2.service bridge-control-plane-2.service bridge-worker-2.service
 
 [Service]
 Type=oneshot
@@ -1363,8 +1363,8 @@ ExecStop=-ip route del 172.24.0.0/24 via 192.168.1.254
 [Unit]
 Description=tk8s cluster bridge host routes
 PartOf=bridge.target
-After=bridge-router-3.service bridge-control-plane-3.service
-Wants=bridge-router-3.service bridge-control-plane-3.service
+After=bridge-underlay.service bridge-router-3.service bridge-control-plane-3.service
+Wants=bridge-underlay.service bridge-router-3.service bridge-control-plane-3.service
 
 [Service]
 Type=oneshot

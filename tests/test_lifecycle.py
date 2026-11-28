@@ -891,3 +891,25 @@ def test_describe_bridge_cluster_shows_each_hosts_subnet_router_and_the_lan_acce
         "ClusterIPs (10.98.0.0/24) are routed on every host"
     ) in joined
     assert "shim" not in joined
+
+
+def test_describe_two_host_bridge_cluster_is_not_described_as_a_vrrp_pair(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    kept = [h for h in c.spec.hosts or [] if h.name != "c"]
+    nodes = [n for n in c.spec.nodes if n.host != "c"]
+    net = c.spec.network.model_copy(update={"router_hosts": ["a", "b"]})
+    ctx.cluster = c.model_copy(
+        update={"spec": c.spec.model_copy(update={"hosts": kept, "nodes": nodes, "network": net})}
+    )
+    ctx.hosts.pop("c")
+    c = multi_on_disk(ctx, {k: v for k, v in hosts.items() if k != "c"})
+    lifecycle.describe(ctx, c, None)
+    joined = "\n".join(hosts["a"].lines)
+    assert "VRRP" not in joined and "one router per host" in joined
+    assert (
+        "  shell:    sudo podman exec -it demo-router-1 vbash (on a; every host has its own)"
+        in joined
+    )

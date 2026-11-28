@@ -397,10 +397,10 @@ def test_bridge_preflight_passes_checks_the_lan_and_compares_the_lan_not_the_sub
     assert "  LAN carry test: 192.168.1.70 held by host a, answered host b" in out
     a, b = argvs(hosts["a"]), argvs(hosts["b"])
     assert ["ip", "neigh", "replace", "proxy", "192.168.1.70", "dev", "ens18"] in a
-    assert ["ip", "route", "replace", "192.168.1.70/32", "dev", "lo"] in a
+    assert ["ip", "addr", "replace", "192.168.1.70/32", "dev", "lo"] in a
     assert ["ping", "-c", "2", "-W", "1", "192.168.1.70"] in b
     assert ["ip", "neigh", "del", "proxy", "192.168.1.70", "dev", "ens18"] in a
-    assert ["ip", "route", "del", "192.168.1.70/32", "dev", "lo"] in a
+    assert ["ip", "addr", "del", "192.168.1.70/32", "dev", "lo"] in a
     probe = next(c for c in hosts["a"].calls if c.argv[:1] == ["xargs"])
     assert len((probe.input or "").split()) == 6
     assert "rp_filter is strict" not in out and "forward chain" not in out
@@ -474,4 +474,49 @@ def test_bridge_preflight_lan_carry_failure_is_refused_and_cleaned_up(
         Runner([preflight.PHASE]).run(ctx)
     a = argvs(hosts["a"])
     assert ["ip", "neigh", "del", "proxy", "192.168.1.70", "dev", "ens18"] in a
-    assert ["ip", "route", "del", "192.168.1.70/32", "dev", "lo"] in a
+    assert ["ip", "addr", "del", "192.168.1.70/32", "dev", "lo"] in a
+
+
+def test_bridge_preflight_lan_carry_test_cleans_up_when_its_own_setup_fails(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    hosts["a"].responses[("ip", "addr", "replace")] = Result(2, "", "RTNETLINK answers: x\n")
+    with pytest.raises(PhaseFailed):
+        Runner([preflight.PHASE]).run(ctx)
+    a = argvs(hosts["a"])
+    assert ["ip", "neigh", "del", "proxy", "192.168.1.70", "dev", "ens18"] in a
+    assert not any(x[:1] == ["ping"] for x in argvs(hosts["b"]))
+
+
+def test_bridge_preflight_on_a_rerun_skips_the_lan_test_and_allows_its_own_bridge_route(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    """The cluster already runs on host b: its proxy entries and its bridge's connected route
+    are the cluster's own, not something to probe or refuse."""
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    hosts["b"].active.add("demo.target")
+    hosts["b"].podman.add("network:demo")
+    hosts["b"].responses[("ip", "-j", "route", "show", "root", "172.25.0.0/24")] = Result(
+        0, '[{"dst":"172.25.0.0/24","dev":"podman1","protocol":"kernel","scope":"link"}]\n', ""
+    )
+    Runner([preflight.PHASE]).run(ctx)
+    assert not any(x[:3] == ["ip", "neigh", "replace"] for x in argvs(hosts["a"]))
+    assert not any(x[:1] == ["ping"] for x in argvs(hosts["b"]))
+    assert "LAN carry test" not in "\n".join(hosts["a"].lines)
+
+
+def test_bridge_preflight_refuses_a_route_to_another_hosts_subnet_too(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    """Host a will route 172.25.0.0/24 to host b: something on a already owning it is a
+    conflict as much as a's own subnet."""
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    hosts["a"].responses[("ip", "-j", "route", "show", "match", "172.25.0.0/24")] = Result(
+        0, '[{"dst":"172.25.0.0/16","dev":"docker0"}]\n', ""
+    )
+    with pytest.raises(PhaseFailed, match=r"host a: 172.25.0.0/24 is already routed \(172.25"):
+        Runner([preflight.PHASE]).run(ctx)

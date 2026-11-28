@@ -70,9 +70,14 @@ def start_run(ctx: Context) -> None:
     n = require_node(ctx)
     host = ctx.host_for(n)
     host.run(["systemctl", "daemon-reload"], sudo=True)
-    router.reload_all(ctx, ctx.require_cluster())
+    c = ctx.require_cluster()
+    router.reload_all(ctx, c)
     host.run(["systemctl", "start", f"{n}.service"], sudo=True)
     nodes.wait_node(ctx, n)
+    if c.is_bridge:
+        # the host's routes point into its bridge, which exists now that a node runs; the
+        # routes unit stayed down when units rewrote it on a host that had no node yet
+        host.run(["systemctl", "restart", f"{c.name}-routes.service"], sudo=True)
 
 
 START = Phase(

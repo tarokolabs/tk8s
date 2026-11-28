@@ -670,3 +670,15 @@ def test_resume_of_a_pre_driver_cluster_stays_macvlan() -> None:
     existing = model.load_text(MULTI_YAML.replace("    driver: macvlan\n", ""))
     c = resolved(multi_user(), existing=existing, lans=MULTI_LANS, operator="op")
     assert c.driver == "macvlan" and c.spec.network.driver == "macvlan"
+
+
+def test_bridge_resume_with_a_host_at_another_lan_address_is_refused() -> None:
+    existing = resolved(bridge_user(), lans=MULTI_LANS, operator="op")
+    moved = {
+        **MULTI_LANS,
+        "c": LanFacts(
+            "eth0", MULTI_LANS["c"].subnet, MULTI_LANS["c"].gateway, IPv4Address("192.168.1.240")
+        ),
+    }
+    with pytest.raises(PlanError, match=r"host c was at 192.168.1.232, it is at 192.168.1.240 now"):
+        resolved(bridge_user(), existing=existing, lans=moved, operator="op")

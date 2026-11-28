@@ -12,7 +12,7 @@ import json
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
-from .. import hosts, model
+from .. import hosts, model, podman
 from ..datatree import PreflightError, data_dirs
 from ..host import Host
 from ..phases import Context, Phase, PhaseFailed
@@ -175,16 +175,7 @@ def check_bridge_host(ctx: Context, name: str, host: Host, want: model.Host) -> 
         raise PreflightError(
             f"host {name}: nft not found; driver bridge needs the nftables package"
         )
-    # routes inside the subnet (root) or covering it (match), the default route aside
-    taken = _routes(host, "root", str(want.nodes)) + [
-        e for e in _routes(host, "match", str(want.nodes)) if e.get("dst") != "default"
-    ]
-    if taken:
-        e = taken[0]
-        raise PreflightError(
-            f"host {name}: {want.nodes} is already routed ({e.get('dst')} dev {e.get('dev')}); "
-            "the Docker default pools live in 172.17-31 too"
-        )
+    check_bridge_routes(ctx, name, host)
     hints: list[str] = []
     strict = max(
         int(host.run(["sysctl", "-n", key], capture=True, check=False).stdout.strip() or 0)
@@ -209,6 +200,26 @@ def check_bridge_host(ctx: Context, name: str, host: Host, want: model.Host) -> 
     return hints
 
 
+def check_bridge_routes(ctx: Context, name: str, host: Host) -> None:
+    """Nothing on this host already routes any of the cluster's node subnets (its own, which
+    the bridge will own, and the other hosts', which it will route to): a route inside one
+    (root) or covering it (match), the default route aside. Once the cluster's own network
+    exists here, the connected route of its bridge is the expected one and nothing is asked."""
+    c = ctx.require_cluster()
+    if podman.exists(ctx.on(host), "network", c.name):
+        return
+    for h in c.spec.hosts or []:
+        taken = _routes(host, "root", str(h.nodes)) + [
+            e for e in _routes(host, "match", str(h.nodes)) if e.get("dst") != "default"
+        ]
+        if taken:
+            e = taken[0]
+            raise PreflightError(
+                f"host {name}: {h.nodes} is already routed ({e.get('dst')} dev {e.get('dev')}); "
+                "the Docker default pools live in 172.17-31 too"
+            )
+
+
 def check_lan_carries(ctx: Context) -> None:
     """Whether the LAN carries frames for an address the switch did not assign: host 1 answers
     ARP for the pool's first address and holds it on lo, host 2 pings it, both undone after. A
@@ -219,17 +230,20 @@ def check_lan_carries(ctx: Context) -> None:
     if len(node_hosts) < 2:
         ctx.say("  LAN carry test skipped (one host)")
         return
+    if any(h.is_active(f"{c.name}.target") for _, h in node_hosts):
+        return  # a rerun: the cluster's own proxy entries hold the pool, nothing to probe
     (first_name, first), (second_name, second) = node_hosts[0], node_hosts[1]
     iface = c.host(first_name).iface
     probe = str(pool_addresses(c)[0])
-    first.run(["ip", "neigh", "replace", "proxy", probe, "dev", iface], sudo=True)
-    first.run(["ip", "route", "replace", f"{probe}/32", "dev", "lo"], sudo=True)
+    r = None
     try:
+        first.run(["ip", "neigh", "replace", "proxy", probe, "dev", iface], sudo=True)
+        first.run(["ip", "addr", "replace", f"{probe}/32", "dev", "lo"], sudo=True)
         r = second.run(["ping", "-c", "2", "-W", "1", probe], capture=True, check=False)
     finally:
         first.run(["ip", "neigh", "del", "proxy", probe, "dev", iface], sudo=True, check=False)
-        first.run(["ip", "route", "del", f"{probe}/32", "dev", "lo"], sudo=True, check=False)
-    if r.returncode != 0:
+        first.run(["ip", "addr", "del", f"{probe}/32", "dev", "lo"], sudo=True, check=False)
+    if r is None or r.returncode != 0:
         raise PreflightError(
             "the LAN does not carry frames for addresses the switch did not assign (a public "
             "cloud, or port security): driver bridge cannot announce LoadBalancer addresses here"
@@ -248,12 +262,15 @@ def check_operator(ctx: Context) -> None:
         lan = hosts.lan_facts(ctx.host, "operator")
     except hosts.HostsError as err:
         raise PreflightError(str(err)) from err
-    subnet, _ = lan_of(ctx.require_cluster())
+    c = ctx.require_cluster()
+    subnet, _ = lan_of(c)
     if lan.subnet != subnet:
         raise PreflightError(
             f"the operator host is not on the cluster's LAN ({subnet}; it is on "
             f"{lan.subnet}); run tkctl on a host of that network"
         )
+    if c.is_bridge:  # it routes to every host's subnet too
+        check_bridge_routes(ctx, "operator", ctx.host)
     ctx.say("  operator: tools, data tree and LAN ok (runs no node)")
 
 

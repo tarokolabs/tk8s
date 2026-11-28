@@ -1,6 +1,7 @@
 import pytest
 
 from tests.fixtures import (
+    HAPROXY_3CP,
     OP,
     SHOW_HAPROXY,
     bgp_router_answers,
@@ -751,3 +752,66 @@ def test_bridge_router_check_reports_every_hosts_router(
     assert ["curl", "-sk", "--max-time", "5", "https://172.24.0.253:6443/readyz"] in [
         c.argv for c in hosts["a"].calls
     ]
+
+
+def two_host_bridge(ctx: Context) -> None:
+    c = ctx.require_cluster()
+    hosts = [h for h in c.spec.hosts or [] if h.name != "c"]
+    nodes = [n for n in c.spec.nodes if n.host != "c"]
+    net = c.spec.network.model_copy(update={"router_hosts": ["a", "b"]})
+    ctx.cluster = c.model_copy(
+        update={"spec": c.spec.model_copy(update={"hosts": hosts, "nodes": nodes, "network": net})}
+    )
+    ctx.hosts.pop("c", None)
+
+
+def test_bridge_router_check_probes_each_router_and_knows_two_are_not_a_vrrp_pair(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    two_host_bridge(ctx)
+    running_bridge_answers(hosts, ctx)
+    two_cps = HAPROXY_3CP.replace(
+        "api                   demo-control-plane-3  UP         0 ms         4s\n", ""
+    )
+    for name, rt in (("a", "demo-router-1"), ("b", "demo-router-2")):
+        hosts[name].responses[("podman", "exec", rt, OP, "show", "haproxy")] = Result(
+            0, two_cps, ""
+        )
+    del hosts["a"].responses[("curl", "-sk", "--max-time", "5")]
+    hosts["a"].responses[("curl", "-sk", "--max-time", "5", "https://172.25.0.253:6443/readyz")] = (
+        Result(0, "", "")
+    )
+    hosts["a"].responses[("curl", "-sk", "--max-time", "5")] = Result(0, "ok", "")
+    r = Report(ctx)
+    check_router(r)
+    lines = [ln for ln in hosts["a"].lines if "apiserver router" in ln]
+    assert lines[0].startswith("PASS  apiserver router demo-router-1 (172.24.0.253) healthy")
+    assert lines[1].startswith("FAIL  apiserver router demo-router-2 (172.25.0.253)")
+    assert "readyz=''" in lines[1]
+    assert not any("VRRP" in ln or "vrrp" in ln for ln in hosts["a"].lines)
+    assert (r.passed, r.failed) == (1, 1)
+
+
+def test_bridge_hosts_check_covers_an_operator_outside_the_hosts(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    a = c.host("a").model_copy(update={"ssh": "tux@192.168.1.230"})
+    others = [h for h in c.spec.hosts or [] if h.name != "a"]
+    ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"hosts": [a, *others]})})
+    op = hosts["a"]  # ctx.host, now a machine outside the cluster's hosts (say writes here)
+    fakes: dict[str, FakeHost] = {**hosts, "a": FakeHost(label="tux@192.168.1.230")}
+    ctx.hosts = dict(fakes)
+    running_bridge_answers(fakes, ctx)
+    r = Report(ctx)
+    check_hosts(r)
+    assert op.lines[-1].startswith(
+        "FAIL  hosts — operator: demo-underlay.service inactive; "
+        "operator: demo-routes.service inactive"
+    )
+    op.active.update({"demo-underlay.service", "demo-routes.service"})
+    r = Report(ctx)
+    check_hosts(r)
+    assert op.lines[-1].startswith("PASS  hosts: 3/3 reachable")

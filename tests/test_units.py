@@ -1,6 +1,7 @@
 from ipaddress import IPv4Network
 from pathlib import Path
 
+from tests.fixtures import argvs
 from tk8s import model
 from tk8s.create import cni, units
 from tk8s.host import FakeHost
@@ -610,7 +611,8 @@ def test_bridge_routes_unit_reaches_pods_and_the_pool_through_local_nodes(
     a = {hf.name: hf for hf in units.per_host(ctx)}["a"].files
     routes = a[SYSTEMD / "demo-routes.service"]
     assert (
-        "After=demo-router-1.service demo-control-plane-1.service demo-worker-1.service\n" in routes
+        "After=demo-underlay.service demo-router-1.service demo-control-plane-1.service "
+        "demo-worker-1.service\n" in routes
     )
     assert "ExecStart=ip route replace 10.244.0.0/24 via 172.24.0.1\n" in routes  # local node
     assert "ExecStart=ip route replace 10.244.1.0/24 via 192.168.1.231\n" in routes  # its host
@@ -670,6 +672,77 @@ def test_bridge_operator_outside_the_hosts_routes_everything_through_host_one(
         assert f"ExecStart=ip route replace {subnet} via 192.168.1.{via}\n" in under
     assert "ExecStart=ip neigh" not in under and "ExecStart=nft" not in under
     assert "Before=" not in under
+    assert "After=demo-underlay.service\nWants=demo-underlay.service\n" in routes
     assert "ExecStart=ip route replace 192.168.1.71/32 via 192.168.1.230\n" in routes
     assert "ExecStart=ip route replace 10.98.0.0/24 via 192.168.1.230\n" in routes
     assert "Wants=demo-underlay.service demo-routes.service\n" in files[SYSTEMD / "demo.target"]
+
+
+def test_bridge_units_run_stops_a_changed_route_unit_before_rewriting_it_and_starts_it_after(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    """The old unit's ExecStop is the exact cleanup of the old topology, so it runs while
+    systemd still holds the old file; the new one starts once the bridge exists."""
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    c_host = hosts["c"]
+    c_host.files[SYSTEMD / "demo-underlay.service"] = "old"
+    c_host.files[SYSTEMD / "demo-routes.service"] = "old"
+    c_host.active.update({"demo-underlay.service", "demo-routes.service"})
+    c_host.podman.add("network:demo")
+    # host a: units unchanged, nothing touched; host b: inactive (first create), nothing stopped
+    for hf in units.per_host(ctx):
+        if hf.name == "a":
+            hosts["a"].files.update(hf.files)
+            hosts["a"].active.update({"demo-underlay.service", "demo-routes.service"})
+    units.run(ctx, c)
+    a = argvs(c_host)
+    stop_u, stop_r = (
+        a.index(["systemctl", "stop", "demo-underlay.service"]),
+        a.index(["systemctl", "stop", "demo-routes.service"]),
+    )
+    reload = a.index(["systemctl", "daemon-reload"])
+    start_u, start_r = (
+        a.index(["systemctl", "start", "demo-underlay.service"]),
+        a.index(["systemctl", "start", "demo-routes.service"]),
+    )
+    assert stop_u < stop_r < reload < start_u < start_r
+    assert c_host.files[SYSTEMD / "demo-underlay.service"] != "old"
+    assert not any(x[:2] == ["systemctl", "stop"] for x in argvs(hosts["a"]))
+    assert not any(
+        x[:2] in (["systemctl", "stop"], ["systemctl", "start"]) for x in argvs(hosts["b"])
+    )
+
+
+def test_bridge_units_run_leaves_the_routes_unit_stopped_until_the_hosts_bridge_exists(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c_host = hosts["c"]
+    c_host.files[SYSTEMD / "demo-routes.service"] = "old"
+    c_host.active.add("demo-routes.service")  # no network:demo on c yet (its first node comes)
+    units.run(ctx, ctx.require_cluster())
+    a = argvs(c_host)
+    assert ["systemctl", "stop", "demo-routes.service"] in a
+    assert ["systemctl", "start", "demo-routes.service"] not in a
+
+
+def test_bridge_write_routes_stops_the_old_unit_before_rewriting_it(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    for hf in units.per_host(ctx):
+        hosts[hf.name].files.update(hf.files)
+        hosts[hf.name].active.update({"demo-underlay.service", "demo-routes.service"})
+        hosts[hf.name].podman.add("network:demo")
+    grown = cni.with_pod_cidrs(c, {n.name: f"10.244.{i}.0/24" for i, n in enumerate(c.spec.nodes)})
+    units.write_routes(ctx, grown)
+    for h in hosts.values():
+        a = argvs(h)
+        assert (
+            a.index(["systemctl", "stop", "demo-routes.service"])
+            < a.index(["systemctl", "daemon-reload"])
+            < a.index(["systemctl", "start", "demo-routes.service"])
+        )
+        assert ["systemctl", "stop", "demo-underlay.service"] not in a  # unchanged

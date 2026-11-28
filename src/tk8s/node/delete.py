@@ -153,8 +153,9 @@ def units_run(ctx: Context) -> None:
     its host), then systemd there and the router learn about it."""
     n = require_node(ctx)
     host = _host(ctx)
-    gone = find(ctx.require_cluster(), n)
-    if gone is not None and gone.pod_cidr is not None:  # the host's route to its pods
+    c = ctx.require_cluster()
+    gone = find(c, n)
+    if gone is not None and gone.pod_cidr is not None and not c.is_bridge:  # the host's route
         ctx.host.run(
             ["ip", "route", "del", str(gone.pod_cidr), "via", str(gone.ip)],
             sudo=True,

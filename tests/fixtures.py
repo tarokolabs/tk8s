@@ -626,6 +626,9 @@ def running_bridge_answers(hosts: dict[str, FakeHost], ctx: Context) -> None:
                 h.responses[("podman", "exec", r.name, OP, "show", "haproxy")] = Result(
                     0, HAPROXY_3CP, ""
                 )
+                h.responses[("podman", "exec", r.name, "cat", "/tmp/vyos-config-status")] = Result(
+                    0, "0\n", ""
+                )
     hosts["a"].responses[("curl", "-sk", "--max-time", "5")] = Result(0, "ok", "")
 
 
