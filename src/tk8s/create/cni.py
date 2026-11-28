@@ -41,9 +41,13 @@ def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[s
         "kubeProxyReplacement=true",
         f"k8sServiceHost=api.{c.domain}",
         "k8sServicePort=6443",
-        "l2announcements.enabled=true",
+        # driver bridge: an L2 announcement would only reach the host's own bridge (the hosts
+        # answer for the LoadBalancer addresses on the LAN), and nodes on other hosts are not on
+        # this node's L2: skip their direct routes, the default route to the host carries them
+        f"l2announcements.enabled={'false' if c.is_bridge else 'true'}",
         "routingMode=native",
         "autoDirectNodeRoutes=true",
+        *(["directRoutingSkipUnreachable=true"] if c.is_bridge else []),
         # every index's pod /21: Cluster Mesh with native routing wants one CIDR over all clusters
         "ipv4NativeRoutingCIDR=10.244.0.0/16",
         # Cluster Mesh identity, fixed at install (changing it later restarts every workload)
@@ -105,8 +109,11 @@ def lb_pool_manifest(ctx: Context) -> str:
             _pool("default-pool", blocks, keep_out),
             _pool("mesh-pool", [{"start": str(net.mesh), "stop": str(net.mesh)}], only_mesh),
         ]
+    text = yaml.safe_dump_all(pools, sort_keys=False, explicit_start=True)
+    if ctx.require_cluster().is_bridge:
+        return text  # no L2 policy: the hosts answer for the addresses
     l2 = (ctx.paths.home / "manifests" / "cilium-lb.yaml").read_text()
-    return yaml.safe_dump_all(pools, sort_keys=False, explicit_start=True) + "---\n" + l2
+    return text + "---\n" + l2
 
 
 def record_cni(ctx: Context, datapath: Datapath) -> None:
