@@ -28,8 +28,8 @@ def mac(ip: IPv4Address) -> str:
 
 
 def own_mac(c: model.Cluster) -> bool:
-    """Whether each container gets a fixed MAC of its own: macvlan on several hosts. ipvlan
-    containers share the parent interface's MAC, and a bridge network needs none."""
+    """Whether each container gets a fixed MAC of its own: macvlan on several hosts; a bridge
+    network (one host, or driver bridge) needs none."""
     return c.multi_host and c.driver == "macvlan"
 
 
@@ -85,9 +85,7 @@ def render(
             p.home,
             "cluster-macvlan.network",
             cluster=c.name,
-            driver=c.driver,
             parent=me.iface,
-            mode_opt="\nOptions=mode=l2" if c.driver == "ipvlan" else "",
             nodes=net.nodes,
             gateway=net.gateway,
             router_ip=net.router,
@@ -263,8 +261,6 @@ def render_routes_macvlan(ctx: Context, c: model.Cluster, me: model.Host) -> str
         cluster=c.name,
         shim=shim,
         iface=me.iface,
-        driver=c.driver,
-        shim_mode="l2" if c.driver == "ipvlan" else "bridge",
         shim_ip=net.shim,
         range_routes="".join(
             f"\nExecStart=ip route replace {px} dev {shim} src {net.shim}" for px in prefixes

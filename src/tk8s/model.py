@@ -12,9 +12,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 Role = Literal["control-plane", "worker"]
-# multi-host node network: macvlan gives every container its own MAC; ipvlan shares the parent
-# interface's MAC, for hosts whose virtual switch rejects frames from other MACs
-Driver = Literal["macvlan", "ipvlan"]
+# multi-host node network: macvlan puts every container on the LAN with a MAC of its own; bridge
+# keeps the nodes behind each host's own bridge, routed between hosts, for a virtual switch that
+# rejects frames from other MACs
+Driver = Literal["macvlan", "bridge"]
 NODE_NAME = r"^[a-z][a-z0-9-]*$"
 CLUSTER_NAME = r"^[a-z][a-z0-9-]{0,15}$"
 MEMORY = r"^[0-9]+[gm]$"

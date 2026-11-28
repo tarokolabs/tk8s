@@ -121,7 +121,7 @@ def add_create_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--routers", type=int, choices=[1, 2], default=1)
     p.add_argument("--hosts")
     p.add_argument("--ip-range", dest="ip_range")
-    p.add_argument("--driver", choices=["macvlan", "ipvlan"])
+    p.add_argument("--driver", choices=["macvlan", "bridge"])
     p.add_argument("--mode", choices=sorted(MODES))
     p.add_argument("--defer-join", action="store_true")
     p.add_argument("-f", dest="file")

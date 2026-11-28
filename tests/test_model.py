@@ -271,7 +271,7 @@ def test_network_driver_is_absent_on_a_single_host_and_recorded_on_several() -> 
     assert c.spec.network.driver is None and c.driver == "macvlan"
     m = model.load_text(MULTI_YAML)
     assert m.spec.network.driver == "macvlan" and m.driver == "macvlan"  # the fixture says so
-    text = model.dumps(m).replace("driver: macvlan", "driver: ipvlan")
-    assert model.load_text(text).driver == "ipvlan"
+    text = model.dumps(m).replace("driver: macvlan", "driver: bridge")
+    assert model.load_text(text).driver == "bridge"
     old = model.load_text(model.dumps(m).replace("    driver: macvlan\n", ""))  # pre-driver file
     assert old.spec.network.driver is None and old.driver == "macvlan"
