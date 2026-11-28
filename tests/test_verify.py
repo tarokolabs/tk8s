@@ -815,3 +815,16 @@ def test_bridge_hosts_check_covers_an_operator_outside_the_hosts(
     r = Report(ctx)
     check_hosts(r)
     assert op.lines[-1].startswith("PASS  hosts: 3/3 reachable")
+
+
+def test_tcproute_check_waits_for_a_listener_that_answers_late(
+    ctx: Context, host: FakeHost
+) -> None:
+    healthy(ctx, host)
+    host.responses[("curl", "-s", "-m", "8", "http://172.22.0.200:9000/hostname")] = [
+        Result(0, "", ""),
+        Result(0, "", ""),
+        Result(0, "echo-late", ""),
+    ]
+    verify.run(ctx, only="tcproute")
+    assert "PASS  TCPRoute reachable from host (backend echo-late)" in host.lines
