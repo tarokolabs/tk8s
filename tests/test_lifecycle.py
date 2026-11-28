@@ -870,9 +870,9 @@ def test_describe_bridge_cluster_shows_each_hosts_subnet_router_and_the_lan_acce
     assert (
         out[i + 1] == f"  {'NAME':<8} {'SSH':<21} {'IFACE':<8} {'SUBNET':<16} {'ROUTER':<15} TARGET"
     )
-    assert (
-        out[i + 3]
-        == f"  {'b':<8} {'tux@192.168.1.231':<21} {'ens18':<8} {'172.25.0.0/24':<16} {'172.25.0.253':<15} inactive"
+    assert out[i + 3] == (
+        f"  {'b':<8} {'tux@192.168.1.231':<21} {'ens18':<8} "
+        f"{'172.25.0.0/24':<16} {'172.25.0.253':<15} inactive"
     )
     r = out.index("Router:")
     assert out[r + 1 : r + 4] == [

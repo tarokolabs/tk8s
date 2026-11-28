@@ -59,6 +59,25 @@ def normalise(out: str, tmp: Path) -> str:
                 "--dry-run",
             ],
         ),
+        (
+            "bridge",
+            [
+                "create",
+                "cluster",
+                "bridge",
+                "--hosts",
+                "a=local,b=tux@192.168.1.231,c=192.168.1.232",
+                "--ip-range",
+                "192.168.1.70-75",
+                "--driver",
+                "bridge",
+                "--control-planes",
+                "3",
+                "--workers",
+                "2",
+                "--dry-run",
+            ],
+        ),
     ],
 )
 def test_dry_run_matches_golden(
