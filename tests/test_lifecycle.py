@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures import HOME, OP, SHOW_HAPROXY, bgp_router_answers, vrrp_answers
+from tests.fixtures import HOME, OP, SHOW_HAPROXY, argvs, bgp_router_answers, vrrp_answers
 from tests.test_kubeconfig import ADMIN as KUBEADM_ADMIN
 from tk8s import kubeconfig, lifecycle, model, versions
 from tk8s.create import units
@@ -913,3 +913,23 @@ def test_describe_two_host_bridge_cluster_is_not_described_as_a_vrrp_pair(
         "  shell:    sudo podman exec -it demo-router-1 vbash (on a; every host has its own)"
         in joined
     )
+
+
+def test_stop_of_a_bridge_cluster_waits_for_the_route_units_too(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = multi_on_disk(ctx, hosts)
+    for h in hosts.values():
+        h.active.add("bl.target")
+    lifecycle.stop(ctx, c)
+    stop = next(x for x in argvs(hosts["c"]) if x[:2] == ["systemctl", "stop"])
+    assert stop == [
+        "systemctl",
+        "stop",
+        "demo.target",
+        "demo-router-3.service",
+        "demo-control-plane-3.service",
+        "demo-underlay.service",
+        "demo-routes.service",
+    ]

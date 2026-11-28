@@ -291,6 +291,9 @@ def stop(ctx: Context, c: model.Cluster) -> None:
             f"{c.name}.target",
             *(f"{r.name}.service" for r in c.routers if not name or r.host == name),
             *(f"{n.name}.service" for n in c.spec.nodes if not name or n.host == name),
+            # a bridge host's underlay is ordered Before= its containers, so it stops after
+            # them: named, so stop returns once the proxy ARP entries and the table are gone
+            *([f"{c.name}-underlay.service", f"{c.name}-routes.service"] if c.is_bridge else []),
         ]
         # A node recorded in cluster.yaml but never given a unit (an add that died early) makes
         # systemctl exit non-zero after stopping everything else; that is not a failed stop.
