@@ -1,6 +1,7 @@
 """What connect refuses, in order, before it touches any cluster: a cluster that is not
-running, one created before mesh support, mixed single- and multi-host clusters, two clusters
-with one cluster id, Cilium versions more than a minor apart."""
+running, one created before mesh support, mixed single- and multi-host clusters, mixed drivers,
+bridge clusters on different hosts, two clusters with one cluster id, Cilium versions more than
+a minor apart."""
 
 from .. import lifecycle, model
 from ..phases import Context
@@ -23,6 +24,10 @@ def can_federate(c: model.Cluster) -> bool:
         and c.status.cilium is not None
         and c.spec.network.mesh is not None
     )
+
+
+def host_addresses(c: model.Cluster) -> list[str]:
+    return sorted(str(h.address) for h in c.spec.hosts or [])
 
 
 def preflight(ctxs: list[Context]) -> None:
@@ -50,6 +55,19 @@ def preflight(ctxs: list[Context]) -> None:
             raise MeshError(
                 f"cluster {single.name} is single-host and {multi.name} is multi-host; "
                 "only clusters of one kind can be connected"
+            )
+        if c.multi_host and c.driver != first.driver:
+            raise MeshError(
+                f"cluster {first.name} uses driver {first.driver} and {c.name} {c.driver}; "
+                "only clusters of one driver can be connected"
+            )
+        if c.is_bridge and host_addresses(c) != host_addresses(first):
+            # a bridge cluster's nodes are reached through its hosts' routes: another host set
+            # has no route to these subnets
+            raise MeshError(
+                f"clusters {first.name} and {c.name} run on different hosts "
+                f"({', '.join(host_addresses(first))} and {', '.join(host_addresses(c))}); "
+                "bridge clusters reach each other only through hosts they share"
             )
     for i, ctx in enumerate(ctxs):
         a = ctx.require_cluster()

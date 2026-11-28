@@ -1,10 +1,11 @@
 """connect's preflight: what it refuses, by name, before touching any cluster."""
 
+from ipaddress import IPv4Address
 from pathlib import Path
 
 import pytest
 
-from tests.fixtures import make_multi_ctx, mesh_ctx
+from tests.fixtures import make_bridge_ctx, make_multi_ctx, mesh_ctx
 from tk8s import model
 from tk8s.host import FakeHost
 from tk8s.mesh import MeshError, checks
@@ -126,3 +127,50 @@ def test_preflight_names_a_creating_or_degraded_cluster_for_what_it_is(
         MeshError, match=r"cluster other is degraded, a host is down \(tkctl verify cluster other\)"
     ):
         checks.preflight([a2, m])
+
+
+def ready_multi(ctx: Context, hosts: dict[str, FakeHost], name: str, cluster_id: int) -> None:
+    """A multi-host context as a Ready, running cluster called `name`."""
+    c = ctx.require_cluster()
+    ctx.cluster = c.model_copy(
+        update={
+            "metadata": model.Metadata(name=name),
+            "status": model.Status(
+                phase="Ready",
+                tk8s="test",
+                cluster_id=cluster_id,
+                cilium=ctx.versions.cilium,
+                operator="op",
+            ),
+        }
+    )
+    for h in hosts.values():
+        h.active.add(f"{name}.target")
+
+
+def test_bridge_clusters_connect_only_on_the_same_hosts(tmp_path: Path) -> None:
+    a, ha = make_bridge_ctx(FakeHost(), tmp_path)
+    ready_multi(a, ha, "demo", 1)
+    m, hm = make_multi_ctx(FakeHost(), tmp_path)
+    ready_multi(m, hm, "mac", 2)
+    with pytest.raises(
+        MeshError,
+        match=r"cluster demo uses driver bridge and mac macvlan; only clusters of one driver",
+    ):
+        checks.preflight([a, m])
+    b, hb = make_bridge_ctx(FakeHost(), tmp_path)
+    ready_multi(b, hb, "other", 2)
+    checks.preflight([a, b])  # same hosts: fine
+    c = b.require_cluster()
+    moved = [
+        h.model_copy(update={"address": IPv4Address("192.168.1.233")}) if h.name == "c" else h
+        for h in c.spec.hosts or []
+    ]
+    b.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"hosts": moved})})
+    with pytest.raises(
+        MeshError,
+        match=r"clusters demo and other run on different hosts \(192.168.1.230, 192.168.1.231, "
+        r"192.168.1.232 and 192.168.1.230, 192.168.1.231, 192.168.1.233\); bridge clusters "
+        r"reach each other only through hosts they share",
+    ):
+        checks.preflight([a, b])
