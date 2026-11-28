@@ -310,6 +310,13 @@ def make_multi_ctx(host: FakeHost, data_dir: Path) -> tuple[Context, dict[str, F
     return ctx, hosts
 
 
+def make_bridge_ctx(host: FakeHost, data_dir: Path) -> tuple[Context, dict[str, FakeHost]]:
+    """The BRIDGE_YAML cluster on the same three fake hosts."""
+    ctx, hosts = make_multi_ctx(host, data_dir)
+    ctx.cluster = model.load_text(BRIDGE_YAML)
+    return ctx, hosts
+
+
 def resolved(
     user: model.UserCluster,
     *,

@@ -29,6 +29,8 @@ def render_init(ctx: Context) -> str:
     c = ctx.require_cluster()
     cp, net = c.first_control_plane, c.spec.network
     sans = [f"api.{c.domain}", str(net.router)]
+    if c.is_bridge:  # a kubeconfig may point at any host's router
+        sans += [str(r.ip) for r in c.routers if r.ip != net.router]
     if net.vip is not None:
         sans.append(str(net.vip))
     sans += [str(n.ip) for n in c.control_planes]
