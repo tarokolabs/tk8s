@@ -12,7 +12,14 @@ def describe_router(ctx: Context, c: model.Cluster, state: str) -> None:
     two = len(c.routers) == 2
     first = c.routers[0]
     ctx.say("Router:")
-    if net.ha == "proxy":
+    if c.is_bridge:
+        ctx.say("  mode:     proxy (VyOS load-balancing haproxy, TCP check on every control plane)")
+        each = ", ".join(f"{rt.name} {rt.ip} ({rt.host})" for rt in c.routers)
+        ctx.say(
+            f"  address:  one router per host, api.{c.domain} resolves to the host's own on each "
+            f"node: {each}"
+        )
+    elif net.ha == "proxy":
         ctx.say("  mode:     proxy (VyOS load-balancing haproxy, TCP check on every control plane)")
         floats = "; VRRP floats it between the two routers" if two else ""
         ctx.say(f"  address:  {net.router} (api.{c.domain} resolves to it on every node{floats})")
@@ -24,6 +31,11 @@ def describe_router(ctx: Context, c: model.Cluster, state: str) -> None:
         ctx.say(f"  address:  {net.router} (api.{c.domain} -> {net.vip}, the VIP{floats})")
     if two:
         _describe_router_pair(ctx, c, state)
+    elif c.is_bridge:
+        ctx.say(
+            f"  shell:    sudo podman exec -it {first.name} vbash (on {first.host}; every host "
+            "has its own)"
+        )
     else:
         ctx.say(f"  shell:    sudo podman exec -it {first.name} vbash")
     label = f"{router.kind(c)}s:"
@@ -39,7 +51,7 @@ def describe_router(ctx: Context, c: model.Cluster, state: str) -> None:
                 listed = ", ".join(f"{n} {s}" for n, s in rows) or "none listed"
             else:
                 listed = "not running"
-            per_router.append(f"{listed} ({rt.name})" if two else listed)
+            per_router.append(f"{listed} ({rt.name})" if two or c.is_bridge else listed)
         ctx.say(f"  {label:<10}" + " / ".join(per_router))
         if net.ha == "bgp":
             hops = [

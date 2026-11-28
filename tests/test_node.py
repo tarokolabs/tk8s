@@ -822,3 +822,11 @@ def test_next_ip_on_a_bridge_cluster_stays_in_the_hosts_subnet() -> None:
     c = model.load_text(BRIDGE_YAML)
     assert str(node_common.next_ip(c, "a")) == "172.24.0.3"
     assert str(node_common.next_ip(c, "c")) == "172.26.0.2"
+
+
+def test_add_node_on_a_bridge_cluster_takes_an_address_in_the_hosts_subnet() -> None:
+    c = model.load_text(BRIDGE_YAML)  # a: 2 nodes, b: 2, c: 1
+    n = node_common.plan_add(c, model.NodeRequest(role="worker"))
+    assert (n.name, n.host, str(n.ip)) == ("demo-worker-3", "c", "172.26.0.2")
+    n = node_common.plan_add(c, model.NodeRequest(role="worker", host="a"))
+    assert (n.host, str(n.ip)) == ("a", "172.24.0.3")

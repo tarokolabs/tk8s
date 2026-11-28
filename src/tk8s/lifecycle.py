@@ -174,7 +174,13 @@ def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
     ctx.say("Access:")
     routers = " and ".join(r.name for r in c.routers)
     spread = "spreads" if len(c.routers) == 1 else "spread"
-    if net.ha == "proxy":
+    if c.is_bridge:
+        entry = next(r for r in c.routers if r.ip == c.endpoint_ip)
+        ctx.say(
+            f"  apiserver:  https://{c.endpoint_ip}:6443 (VyOS haproxy in {entry.name}; each "
+            f"host's nodes go through their own router, this host through {entry.name})"
+        )
+    elif net.ha == "proxy":
         ctx.say(
             f"  apiserver:  https://{net.router}:6443 (VyOS haproxy in {routers}; every "
             "node and this host go through it)"
@@ -184,7 +190,12 @@ def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
             f"  apiserver:  https://{net.vip}:6443 (anycast VIP; {routers} {spread} it over "
             "the control planes announcing it)"
         )
-    if c.multi_host:
+    if c.is_bridge:
+        ctx.say(
+            f"  LoadBalancer IPs ({net.lb_range}) are on the LAN, answered by the hosts; "
+            f"ClusterIPs ({net.services}) are routed on every host"
+        )
+    elif c.multi_host:
         ctx.say(
             f"  nodes and LoadBalancer IPs ({net.lb_range}) are on the LAN; ClusterIPs "
             f"({net.services}) are routed on every host (through the tk8s-* shim)"
@@ -210,12 +221,14 @@ def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
 
 def describe_hosts(ctx: Context, c: model.Cluster) -> None:
     ctx.say("Hosts:")
-    ctx.say(f"  {'NAME':<8} {'SSH':<21} {'IFACE':<8} TARGET")
+    where = f"{'SUBNET':<16} {'ROUTER':<15} " if c.is_bridge else ""
+    ctx.say(f"  {'NAME':<8} {'SSH':<21} {'IFACE':<8} {where}TARGET")
     for h in c.spec.hosts or []:
         up = target_up(ctx.hosts[h.name], c.name) if h.name in ctx.hosts else False
         ssh = h.ssh or "(this host)"
         target = "unreachable" if up is None else ("active" if up else "inactive")
-        ctx.say(f"  {h.name:<8} {ssh:<21} {h.iface:<8} {target}")
+        where = f"{h.nodes!s:<16} {h.router!s:<15} " if c.is_bridge else ""
+        ctx.say(f"  {h.name:<8} {ssh:<21} {h.iface:<8} {where}{target}")
 
 
 def describe_status(ctx: Context, c: model.Cluster) -> None:
