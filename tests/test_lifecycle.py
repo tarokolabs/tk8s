@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures import HOME, OP, SHOW_HAPROXY, bgp_router_answers, vrrp_answers
+from tests.fixtures import HOME, OP, SHOW_HAPROXY, argvs, bgp_router_answers, vrrp_answers
 from tests.test_kubeconfig import ADMIN as KUBEADM_ADMIN
 from tk8s import kubeconfig, lifecycle, model, versions
 from tk8s.create import units
@@ -843,3 +843,93 @@ def test_describe_mesh_queries_a_degraded_multi_host_cluster(
     section = [line for line in hosts["a"].lines[i:] if not line.startswith("  $")][:8]
     assert "    unavailable (cluster is not running)" not in section
     assert "    none (no Service annotated service.cilium.io/global)" in section
+
+
+def test_describe_names_the_driver_of_a_multi_host_cluster(
+    multi_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = multi_ctx
+    c = multi_on_disk(ctx, hosts)
+    lifecycle.describe(ctx, c, None)
+    line = (
+        "             range 192.168.1.64-192.168.1.70,192.168.1.80-192.168.1.89  shim 192.168.1.67"
+    )
+    assert f"{line}  driver macvlan" in hosts["a"].lines
+
+
+def test_describe_bridge_cluster_shows_each_hosts_subnet_router_and_the_lan_access(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = multi_on_disk(ctx, hosts)
+    lifecycle.describe(ctx, c, None)
+    out = hosts["a"].lines
+    joined = "\n".join(out)
+    assert "             range 192.168.1.70-192.168.1.75  driver bridge" in out
+    i = out.index("Hosts:")
+    assert (
+        out[i + 1] == f"  {'NAME':<8} {'SSH':<21} {'IFACE':<8} {'SUBNET':<16} {'ROUTER':<15} TARGET"
+    )
+    assert out[i + 3] == (
+        f"  {'b':<8} {'tux@192.168.1.231':<21} {'ens18':<8} "
+        f"{'172.25.0.0/24':<16} {'172.25.0.253':<15} inactive"
+    )
+    r = out.index("Router:")
+    assert out[r + 1 : r + 4] == [
+        "  mode:     proxy (VyOS load-balancing haproxy, TCP check on every control plane)",
+        "  address:  one router per host, api.demo.k8s resolves to the host's own on each node: "
+        "demo-router-1 172.24.0.253 (a), demo-router-2 172.25.0.253 (b), "
+        "demo-router-3 172.26.0.253 (c)",
+        "  shell:    sudo podman exec -it demo-router-1 vbash (on a; every host has its own)",
+    ]
+    assert (
+        "  apiserver:  https://172.24.0.253:6443 (VyOS haproxy in demo-router-1; each host's "
+        "nodes go through their own router, this host through demo-router-1)"
+    ) in joined
+    assert (
+        "  LoadBalancer IPs (192.168.1.71-192.168.1.75) are on the LAN, answered by the hosts; "
+        "ClusterIPs (10.98.0.0/24) are routed on every host"
+    ) in joined
+    assert "shim" not in joined
+
+
+def test_describe_two_host_bridge_cluster_is_not_described_as_a_vrrp_pair(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    kept = [h for h in c.spec.hosts or [] if h.name != "c"]
+    nodes = [n for n in c.spec.nodes if n.host != "c"]
+    net = c.spec.network.model_copy(update={"router_hosts": ["a", "b"]})
+    ctx.cluster = c.model_copy(
+        update={"spec": c.spec.model_copy(update={"hosts": kept, "nodes": nodes, "network": net})}
+    )
+    ctx.hosts.pop("c")
+    c = multi_on_disk(ctx, {k: v for k, v in hosts.items() if k != "c"})
+    lifecycle.describe(ctx, c, None)
+    joined = "\n".join(hosts["a"].lines)
+    assert "VRRP" not in joined and "one router per host" in joined
+    assert (
+        "  shell:    sudo podman exec -it demo-router-1 vbash (on a; every host has its own)"
+        in joined
+    )
+
+
+def test_stop_of_a_bridge_cluster_waits_for_the_route_units_too(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = multi_on_disk(ctx, hosts)
+    for h in hosts.values():
+        h.active.add("bl.target")
+    lifecycle.stop(ctx, c)
+    stop = next(x for x in argvs(hosts["c"]) if x[:2] == ["systemctl", "stop"])
+    assert stop == [
+        "systemctl",
+        "stop",
+        "demo.target",
+        "demo-router-3.service",
+        "demo-control-plane-3.service",
+        "demo-underlay.service",
+        "demo-routes.service",
+    ]

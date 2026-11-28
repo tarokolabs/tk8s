@@ -494,6 +494,8 @@ class FakeHost(Host):
     # "container:NAME", "volume:NAME", "network:NAME" exist; "stopped:NAME" makes
     # `podman container inspect --format {{.State.Running}} NAME` answer false (default true)
     podman: set[str] = field(default_factory=set)
+    nft: set[str] = field(default_factory=set)  # the nftables tables (family table) that exist
+    routes: set[str] = field(default_factory=set)  # host routes by prefix (`ip route show P`)
     lines: list[str] = field(default_factory=list)
     links: dict[Path, Path] = field(default_factory=dict)  # symlink path -> target
     label: str | None = None  # a remote host: `$` lines take the ssh form
@@ -513,6 +515,13 @@ class FakeHost(Host):
             return Result(0 if f"{a[1]}:{a[3]}" in self.podman else 1, "", "")
         if a[:5] == ["podman", "container", "inspect", "--format", "{{.State.Running}}"]:
             return Result(0, "false\n" if f"stopped:{a[5]}" in self.podman else "true\n", "")
+        if a[:3] == ["ip", "route", "show"] and len(a) == 4:
+            return Result(0, f"{a[3]} via x\n" if a[3] in self.routes else "", "")
+        if a[:3] == ["nft", "list", "table"] and len(a) == 5:
+            there = f"{a[3]} {a[4]}" in self.nft
+            return Result(
+                0 if there else 1, "", "" if there else "Error: No such file or directory\n"
+            )
         return Result(0, "", "")
 
     def _track(self, argv: Sequence[str]) -> None:
@@ -533,6 +542,16 @@ class FakeHost(Host):
             for path in map(Path, a[2:]):
                 self.files.pop(path, None)
                 self.dirs.discard(path)
+                if a[1] == "-rf":
+                    for p in [f for f in self.files if path in f.parents]:
+                        del self.files[p]
+                    self.dirs -= {d for d in self.dirs if path in d.parents}
+        elif a[:3] == ["nft", "delete", "table"] and len(a) == 5:
+            self.nft.discard(f"{a[3]} {a[4]}")
+        elif a[:3] == ["ip", "route", "del"] and len(a) > 3:
+            self.routes.discard(a[3])
+        elif a[:3] in (["ip", "route", "replace"], ["ip", "route", "add"]) and len(a) > 3:
+            self.routes.add(a[3])
 
     def run(
         self,

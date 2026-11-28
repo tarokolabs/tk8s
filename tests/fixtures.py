@@ -102,6 +102,7 @@ spec:
       - b
     shim: 192.168.1.67
     mesh: 192.168.1.84
+    driver: macvlan
   nodes:
     - role: control-plane
       name: demo-control-plane-1
@@ -156,6 +157,98 @@ status:
 """
 
 
+BRIDGE_YAML = """\
+apiVersion: taroko.io/v1alpha1
+kind: Cluster
+metadata:
+  name: demo
+spec:
+  kubernetes: "1.37.2"
+  cni: cilium
+  datapath: auto
+  gvisor: false
+  network:
+    index: 0
+    nodes: 172.24.0.0/24
+    gateway: 172.24.0.254
+    router: 172.24.0.253
+    ha: proxy
+    routers: 1
+    lb_range: 192.168.1.71-192.168.1.75
+    pods: 10.244.0.0/21
+    services: 10.98.0.0/24
+    range: 192.168.1.70-192.168.1.75
+    router_hosts:
+      - a
+      - b
+      - c
+    mesh: 192.168.1.70
+    driver: bridge
+    lan: 192.168.1.0/24
+    lan_gateway: 192.168.1.1
+  nodes:
+    - role: control-plane
+      name: demo-control-plane-1
+      ip: 172.24.0.1
+      cpu: 2
+      memory: 4g
+      join: true
+      host: a
+    - role: control-plane
+      name: demo-control-plane-2
+      ip: 172.25.0.1
+      cpu: 2
+      memory: 4g
+      join: true
+      host: b
+    - role: control-plane
+      name: demo-control-plane-3
+      ip: 172.26.0.1
+      cpu: 2
+      memory: 4g
+      join: true
+      host: c
+    - role: worker
+      name: demo-worker-1
+      ip: 172.24.0.2
+      cpu: 2
+      memory: 4g
+      join: true
+      host: a
+    - role: worker
+      name: demo-worker-2
+      ip: 172.25.0.2
+      cpu: 2
+      memory: 4g
+      join: true
+      host: b
+  hosts:
+    - name: a
+      iface: ens18
+      address: 192.168.1.230
+      nodes: 172.24.0.0/24
+      router: 172.24.0.253
+    - name: b
+      ssh: tux@192.168.1.231
+      iface: ens18
+      address: 192.168.1.231
+      nodes: 172.25.0.0/24
+      router: 172.25.0.253
+    - name: c
+      ssh: 192.168.1.232
+      iface: eth0
+      address: 192.168.1.232
+      nodes: 172.26.0.0/24
+      router: 172.26.0.253
+status:
+  phase: Creating
+  completed: {}
+  tk8s: test
+  node_capacity: true
+  operator: op
+"""
+
+
 _LAN = IPv4Network("192.168.1.0/24")
 _GW = IPv4Address("192.168.1.1")
 MULTI_LANS = {
@@ -184,6 +277,25 @@ def multi_user() -> model.UserCluster:
     )
 
 
+def bridge_user() -> model.UserCluster:
+    """demo over the same three hosts with driver bridge: what BRIDGE_YAML is resolved from."""
+    return model.UserCluster(
+        metadata=model.Metadata(name="demo"),
+        spec=model.UserSpec(
+            hosts=[
+                model.UserHost(name="a"),
+                model.UserHost(name="b", ssh="tux@192.168.1.231"),
+                model.UserHost(name="c", ssh="192.168.1.232"),
+            ],
+            network=model.UserNetwork(range="192.168.1.70-75", driver="bridge"),
+            nodes=[
+                model.NodeGroup(role="control-plane", count=3),
+                model.NodeGroup(role="worker", count=2),
+            ],
+        ),
+    )
+
+
 def make_multi_ctx(host: FakeHost, data_dir: Path) -> tuple[Context, dict[str, FakeHost]]:
     """The MULTI_YAML cluster on three fake hosts: a is the operator (`host`), b and c are
     labelled like ssh hosts."""
@@ -195,6 +307,13 @@ def make_multi_ctx(host: FakeHost, data_dir: Path) -> tuple[Context, dict[str, F
         "c": FakeHost(label="192.168.1.232"),
     }
     ctx.hosts = dict(hosts)
+    return ctx, hosts
+
+
+def make_bridge_ctx(host: FakeHost, data_dir: Path) -> tuple[Context, dict[str, FakeHost]]:
+    """The BRIDGE_YAML cluster on the same three fake hosts."""
+    ctx, hosts = make_multi_ctx(host, data_dir)
+    ctx.cluster = model.load_text(BRIDGE_YAML)
     return ctx, hosts
 
 
@@ -467,6 +586,50 @@ def running_multi_answers(hosts: dict[str, FakeHost], ctx: Context) -> None:
         for r in c.routers:
             if r.host == name:
                 bgp_router_answers(h, router=r.name, ips=cps)
+
+
+HAPROXY_3CP = (
+    "Proxy name            Role       Status    Req rate    Resp time    Last change\n"
+    "--------------------  ---------  --------  ----------  -----------  -------------\n"
+    "api                   FRONTEND   OPEN      0\n"
+    "api                   BACKEND    UP                    0 ms         4s\n"
+    "api                   demo-control-plane-1  UP         0 ms         4s\n"
+    "api                   demo-control-plane-2  UP         0 ms         4s\n"
+    "api                   demo-control-plane-3  UP         0 ms         4s\n"
+)
+
+
+def running_bridge_answers(hosts: dict[str, FakeHost], ctx: Context) -> None:
+    """The BRIDGE_YAML cluster up on its three hosts: targets and route units active, nodes
+    running, every host's haproxy router UP on the three control planes, the nft table and the
+    six proxy ARP entries on the hosts with nodes, the endpoint answering /readyz."""
+    c = ctx.require_cluster()
+    pool = [str(ip) for ip in units.pool_addresses(c)]
+    for name, h in hosts.items():
+        h.responses[("id", "-u")] = Result(0, "1000\n", "")
+        h.responses[("id", "-g")] = Result(0, "1000\n", "")
+        h.active.update({"demo.target", "demo-underlay.service", "demo-routes.service"})
+        h.files[ctx.paths.cni_dir / "bridge"] = "elf"
+        h.dirs.update({ctx.paths.data_dir, ctx.paths.clusters_dir, ctx.paths.wulin_dir})
+        if any(n.host == name for n in c.spec.nodes):
+            h.nft.add("ip tk8s-demo")
+            iface = c.host(name).iface
+            entries = ",".join(f'{{"dst":"{ip}","dev":"{iface}","proxy":null}}' for ip in pool)
+            h.responses[("ip", "-j", "neigh", "show", "proxy")] = Result(0, f"[{entries}]\n", "")
+        for n in c.spec.nodes:
+            if n.host == name:
+                h.responses[("podman", "exec", n.name, "systemctl", "is-system-running")] = Result(
+                    0, "running\n", ""
+                )
+        for r in c.routers:
+            if r.host == name:
+                h.responses[("podman", "exec", r.name, OP, "show", "haproxy")] = Result(
+                    0, HAPROXY_3CP, ""
+                )
+                h.responses[("podman", "exec", r.name, "cat", "/tmp/vyos-config-status")] = Result(
+                    0, "0\n", ""
+                )
+    hosts["a"].responses[("curl", "-sk", "--max-time", "5")] = Result(0, "ok", "")
 
 
 def mesh_ctx(

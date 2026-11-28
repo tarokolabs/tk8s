@@ -469,3 +469,12 @@ def test_multi_host_join_runs_on_each_nodes_host_with_one_token(
         "--control-plane --certificate-key abcd --apiserver-advertise-address 192.168.1.69"
         in cp2.argv[-1]
     )
+
+
+def test_bridge_cert_sans_cover_every_router(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, _ = bridge_ctx
+    text = kubeadm.render_init(ctx)
+    for ip in ("172.24.0.253", "172.25.0.253", "172.26.0.253", "172.24.0.1", "172.26.0.1"):
+        assert f"    - {ip}\n" in text

@@ -121,6 +121,7 @@ def add_create_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--routers", type=int, choices=[1, 2], default=1)
     p.add_argument("--hosts")
     p.add_argument("--ip-range", dest="ip_range")
+    p.add_argument("--driver", choices=["macvlan", "bridge"])
     p.add_argument("--mode", choices=sorted(MODES))
     p.add_argument("--defer-join", action="store_true")
     p.add_argument("-f", dest="file")
@@ -159,6 +160,8 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
         raise UsageError("--ip-range needs --hosts")
     if a.hosts and not a.ip_range:
         raise UsageError("--hosts needs --ip-range A-B (addresses reserved on the hosts' LAN)")
+    if a.driver and not a.hosts:
+        raise UsageError("--driver needs --hosts (it picks how the nodes sit on the hosts' LAN)")
     hosts = parse_hosts_flag(a.hosts) if a.hosts else None
     if a.ip_range and not re.fullmatch(model.RANGE, a.ip_range):
         raise UsageError(
@@ -166,7 +169,7 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
             "addresses), e.g. 192.168.1.64-79,192.168.1.208-223"
         )
     network = (
-        model.UserNetwork(ha=a.ha, routers=a.routers, range=a.ip_range)
+        model.UserNetwork(ha=a.ha, routers=a.routers, range=a.ip_range, driver=a.driver)
         if a.ha or a.routers == 2 or a.ip_range
         else None
     )

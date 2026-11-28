@@ -417,3 +417,135 @@ def test_delete_removes_every_nodes_host_route(ctx: Context, host: FakeHost) -> 
         "10.244.1.0/24",
         "10.244.2.0/24",
     ]
+
+
+def bridge_everything_there(ctx: Context, hosts: dict[str, FakeHost]) -> None:
+    """The BRIDGE_YAML cluster complete on its three hosts."""
+    c, p = ctx.require_cluster(), ctx.paths
+    for name, h in hosts.items():
+        h.dirs.update({ctx.state_dir, p.unit_dir / "demo"})
+        h.files[p.systemd_dir / "demo.target"] = "x"
+        h.files[p.systemd_dir / "demo-routes.service"] = "x"
+        h.files[p.systemd_dir / "demo-underlay.service"] = "x"
+        h.active.update({"demo.target", "demo-network.service"})
+        mine = [n.name for n in c.spec.nodes if n.host == name]
+        h.podman.update(f"container:{n}" for n in mine)
+        h.podman.update(f"container:{r.name}" for r in c.routers if r.host == name)
+        h.podman.update(f"volume:{v}" for n in mine for v in podman.node_volumes(n))
+        h.podman.add("network:demo")
+        h.routes.update(delete.subnets(ctx.on(h)))
+        h.nft.add("ip tk8s-demo")
+
+
+def test_bridge_delete_removes_the_underlay_unit_table_proxy_entries_and_routes(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    bridge_everything_there(ctx, hosts)
+    subnets = delete.subnets(ctx.on(hosts["a"]))
+    assert (
+        "172.25.0.0/24" in subnets and "172.26.0.0/24" in subnets and "172.24.0.0/24" not in subnets
+    )
+    assert "192.168.1.70/32" in subnets and "192.168.1.75/32" in subnets
+    Runner([delete.PHASE], record=False).run(ctx)
+    for name, h in hosts.items():
+        a = argvs(h)
+        assert ["systemctl", "disable", "--now", "demo.target"] in a, name
+        assert [
+            "rm",
+            "-rf",
+            f"{ctx.paths.unit_dir}/demo",
+            f"{ctx.paths.systemd_dir}/demo.target",
+            f"{ctx.paths.systemd_dir}/demo-routes.service",
+            f"{ctx.paths.systemd_dir}/demo-underlay.service",
+        ] in a, name
+        assert ["nft", "delete", "table", "ip", "tk8s-demo"] in a, name
+        assert [
+            "ip",
+            "neigh",
+            "del",
+            "proxy",
+            "192.168.1.70",
+            "dev",
+            "ens18" if name != "c" else "eth0",
+        ] in a, name
+        assert ["ip", "link", "del", "tk8s-demo"] not in a, name
+        assert ["rm", "-rf", str(ctx.state_dir)] in a, name
+    assert ["podman", "rm", "-f", "demo-router-3"] in argvs(hosts["c"])
+
+
+def test_bridge_copy_host_cleanup_without_cluster_yaml(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    bridge_everything_there(ctx, hosts)
+    ctx.cluster = None
+    ctx.hosts = {}
+    ctx.name = "demo"
+    unit_dir = ctx.paths.unit_dir / "demo"
+    hosts["a"].files[unit_dir / "demo.network"] = "Driver=bridge\n"
+    for u in ("demo-router-1", "demo-control-plane-1", "demo-worker-1"):
+        hosts["a"].files[unit_dir / f"{u}.container"] = "x"
+    assert delete.found(ctx)
+    Runner([delete.PHASE], record=False).run(ctx)
+    a = argvs(hosts["a"])
+    assert any("cleaning this host only" in ln for ln in hosts["a"].lines)
+    assert ["nft", "delete", "table", "ip", "tk8s-demo"] in a
+    assert not any(x[:3] == ["ip", "neigh", "del"] for x in a)
+    assert ["podman", "rm", "-f", "demo-control-plane-1"] in a
+    assert not hosts["b"].calls and not hosts["c"].calls
+
+
+def test_bridge_table_is_found_by_name_even_after_the_units_went(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    ctx.cluster = None
+    ctx.hosts = {}
+    ctx.name = "demo"
+    hosts["a"].nft.add("ip tk8s-demo")
+    assert delete.table_present(ctx)
+    assert not delete.routes_done(ctx)
+    delete.routes_run(ctx)
+    assert ["nft", "delete", "table", "ip", "tk8s-demo"] in argvs(hosts["a"])
+    assert delete.routes_done(ctx)
+
+
+def test_bridge_delete_subnets_include_every_nodes_pod_route(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    from tk8s.create import cni
+
+    c = ctx.require_cluster()
+    ctx.cluster = cni.with_pod_cidrs(
+        c, {n.name: f"10.244.{i}.0/24" for i, n in enumerate(c.spec.nodes)}
+    )
+    subnets = delete.subnets(ctx.on(hosts["b"]))
+    assert "10.244.0.0/24" in subnets  # the first control plane's too: bridge routes it everywhere
+
+
+def test_bridge_copy_host_cleanup_runs_the_underlays_stop_commands_when_the_unit_is_down(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    """The underlay failed half way (its ExecStop never ran) and cluster.yaml is gone: the
+    unit file still says exactly what to undo."""
+    ctx, hosts = bridge_ctx
+    bridge_everything_there(ctx, hosts)
+    a = hosts["a"]
+    ctx.cluster = None
+    ctx.hosts = {}
+    ctx.name = "demo"
+    a.active.discard("demo-underlay.service")
+    a.files[ctx.paths.unit_dir / "demo" / "demo.network"] = "Driver=bridge\n"
+    a.files[ctx.paths.systemd_dir / "demo-underlay.service"] = (
+        "[Service]\nExecStart=ip neigh replace proxy 192.168.1.70 dev ens18\n"
+        "ExecStop=-nft delete table ip tk8s-demo\n"
+        "ExecStop=-ip neigh del proxy 192.168.1.70 dev ens18\n"
+        "ExecStop=-ip route del 172.25.0.0/24 via 192.168.1.231\n"
+    )
+    Runner([delete.PHASE], record=False).run(ctx)
+    argv = argvs(a)
+    assert ["ip", "neigh", "del", "proxy", "192.168.1.70", "dev", "ens18"] in argv
+    assert ["ip", "route", "del", "172.25.0.0/24", "via", "192.168.1.231"] in argv
+    assert not a.exists(ctx.paths.unit_dir / "demo" / "demo.network")  # rm -rf of the dir

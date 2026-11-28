@@ -279,3 +279,17 @@ def test_host_routes_refuses_a_pod_cidr_outside_the_clusters_pod_subnet(
     ):
         Runner([cni.PHASE], only="cni/host-routes").run(ctx)
     assert "pod_cidr" not in host.files.get(ctx.state_dir / "cluster.yaml", "")
+
+
+def test_bridge_cilium_skips_unreachable_direct_routes_and_announces_nothing(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, _ = bridge_ctx
+    argv = cni.cilium_install_argv(ctx, "install", "netkit")
+    assert "directRoutingSkipUnreachable=true" in argv
+    assert "l2announcements.enabled=false" in argv and "l2announcements.enabled=true" not in argv
+    assert "autoDirectNodeRoutes=true" in argv
+    docs = list(yaml.safe_load_all(cni.lb_pool_manifest(ctx)))
+    assert [d["kind"] for d in docs] == ["CiliumLoadBalancerIPPool", "CiliumLoadBalancerIPPool"]
+    assert docs[0]["spec"]["blocks"] == [{"start": "192.168.1.71", "stop": "192.168.1.75"}]
+    assert docs[1]["spec"]["blocks"] == [{"start": "192.168.1.70", "stop": "192.168.1.70"}]

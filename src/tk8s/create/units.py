@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network, summarize_address_range
 from pathlib import Path
 
-from .. import model
+from .. import model, podman
 from ..host import Host
 from ..phases import Context, Phase
 from ..render import template
@@ -25,6 +25,12 @@ def mac(ip: IPv4Address) -> str:
     at every start (Quadlet recreates the container), and a LAN that knew the old one would
     keep sending to it until its ARP entry aged out."""
     return "02:54:4b:" + ":".join(f"{b:02x}" for b in ip.packed[1:])
+
+
+def own_mac(c: model.Cluster) -> bool:
+    """Whether each container gets a fixed MAC of its own: macvlan on several hosts; a bridge
+    network (one host, or driver bridge) needs none."""
+    return c.multi_host and c.driver == "macvlan"
 
 
 def shim_name(cluster: str) -> str:
@@ -46,6 +52,34 @@ def range_prefixes(rng: str) -> list[IPv4Network]:
 
 # the resolvers of a macvlan container (the bridge network hands them out itself)
 MACVLAN_DNS = "\nDNS=1.1.1.1\nDNS=1.0.0.1\nDNS=8.8.8.8\nDNS=8.8.4.4"
+
+# driver bridge: what node traffic must leave the host unmasqueraded for, besides the cluster's
+# own LAN pool: every bridge cluster's node subnets, the bgp VIPs, every cluster's pods (Cilium's
+# native routing CIDR); a fixed list, so two clusters on the same hosts can mesh
+BRIDGE_EXEMPT = ("172.24.0.0/13", "172.23.0.0/16", "10.244.0.0/16")
+
+
+def nft_table(cluster: str) -> str:
+    """The nftables table a bridge cluster owns on each node host."""
+    return f"tk8s-{cluster}"
+
+
+def pool_addresses(c: model.Cluster) -> list[IPv4Address]:
+    """The LAN addresses of a bridge cluster, the Cluster Mesh one first, then the LB pool."""
+    out: list[IPv4Address] = []
+    for px in range_prefixes(c.spec.network.range or ""):
+        out += list(px)
+    return out
+
+
+def hosts_with_nodes(c: model.Cluster) -> list[model.Host]:
+    """The hosts that run at least one node, in cluster.yaml order."""
+    busy = {n.host for n in c.spec.nodes}
+    return [h for h in c.spec.hosts or [] if h.name in busy]
+
+
+def exempt_destinations(c: model.Cluster) -> list[str]:
+    return [*BRIDGE_EXEMPT, *(f"{ip}/32" for ip in pool_addresses(c))]
 
 
 @dataclass(frozen=True)
@@ -74,7 +108,16 @@ def render(
     mine_nodes = [n for n in c.spec.nodes if not c.multi_host or n.host == host_name]
     mine_routers = [r for r in c.routers if not c.multi_host or r.host == host_name]
     files: dict[Path, str] = {}
-    if me is not None:
+    if me is not None and c.is_bridge:
+        files[unit_dir / f"{c.name}.network"] = template(
+            p.home,
+            "cluster-bridge.network",
+            cluster=c.name,
+            nodes=me.nodes,
+            gateway=bridge_gateway(me),
+            router_ip=me.router,
+        )
+    elif me is not None:
         files[unit_dir / f"{c.name}.network"] = template(
             p.home,
             "cluster-macvlan.network",
@@ -116,19 +159,24 @@ def render(
             router_ip=r.ip,
             router_name=r.name,
             prefix=net.nodes.prefixlen,
-            gateway=net.gateway,
+            gateway=bridge_gateway(c.host(r.host or "")) if c.is_bridge else net.gateway,
             vrrp=vrrp + "\n" if vrrp else "",
             **blocks,
         )
         files[state / r.dir / "scripts" / "vyos-preconfig-bootup.script"] = template(
             p.home, "router/vyos-preconfig-bootup.script", cluster=c.name
         )
-        files[state / r.dir / "scripts" / "vyos-postconfig-bootup.script"] = template(
-            p.home,
-            "router/vyos-postconfig-bootup.script",
-            cluster=c.name,
-            floating_ip=c.floating_ip,
-        )
+        if c.is_bridge:
+            files[state / r.dir / "scripts" / "vyos-postconfig-bootup.script"] = template(
+                p.home, "router/vyos-postconfig-bridge.script", cluster=c.name
+            )
+        else:
+            files[state / r.dir / "scripts" / "vyos-postconfig-bootup.script"] = template(
+                p.home,
+                "router/vyos-postconfig-bootup.script",
+                cluster=c.name,
+                floating_ip=c.floating_ip,
+            )
         files[unit_dir / f"{r.name}.container"] = template(
             p.home,
             "router.container",
@@ -138,8 +186,8 @@ def render(
             router_ip=r.ip,
             router_image=router.image(v),
             state_dir=state,
-            mac_arg=f" --mac-address {mac(r.ip)}" if c.multi_host else "",
-            dns=MACVLAN_DNS if c.multi_host else "",
+            mac_arg=f" --mac-address {mac(r.ip)}" if own_mac(c) else "",
+            dns=MACVLAN_DNS if c.multi_host and not c.is_bridge else "",
         )
     if me is not None:
         # kubeadm join --control-plane copies init's ClusterConfiguration, audit-policy-file
@@ -164,7 +212,7 @@ def render(
             after="" if n is cp or cp not in mine_nodes else f"\nAfter={cp.name}.service",
             image=c.node_image,
             domain=c.domain,
-            api_ip=c.endpoint_ip,
+            api_ip=c.host(n.host or "").router if c.is_bridge else c.endpoint_ip,
             cni_dir=p.cni_dir,
             images_dir=p.images_dir,
             k8s=c.spec.kubernetes,
@@ -173,9 +221,12 @@ def render(
             cpu=n.cpu,
             memory=n.memory,
             node_mounts=node_mounts,
-            mac_arg=f" --mac-address {mac(n.ip)}" if c.multi_host else "",
-            dns=MACVLAN_DNS if c.multi_host else "",
+            mac_arg=f" --mac-address {mac(n.ip)}" if own_mac(c) else "",
+            dns=MACVLAN_DNS if c.multi_host and not c.is_bridge else "",
         )
+    if c.is_bridge:
+        files.update(render_bridge_routes(ctx, c, me, mine_routers, mine_nodes))
+        return files
     # routes (and the shim) belong to the operator: the one machine that talks to the cluster
     # from its host network; a node host that is not the operator needs none
     operator_here = me is None or me.ssh is None
@@ -210,6 +261,95 @@ def render(
     return files
 
 
+def bridge_gateway(h: model.Host) -> IPv4Address:
+    """The host bridge of a bridge cluster host: .254 of its node subnet."""
+    assert h.nodes is not None
+    return h.nodes[254]
+
+
+def _exec(lines: list[str], verb: str) -> str:
+    return "\n".join(f"{verb}{line}" for line in lines)
+
+
+def render_bridge_routes(
+    ctx: Context,
+    c: model.Cluster,
+    me: model.Host | None,
+    routers: list[model.Router],
+    nodes: list[model.Node],
+) -> dict[Path, str]:
+    """The target, the underlay unit, the routes unit and (on a host with nodes) nft.conf of one
+    host of a bridge cluster; `me` is None for an operator that is not one of the hosts."""
+    p, net = ctx.paths, c.spec.network
+    state = p.state_dir(c.name)
+    files: dict[Path, str] = {}
+    containers = [f"{r.name}.service" for r in routers] + [f"{n.name}.service" for n in nodes]
+    busy = hosts_with_nodes(c)
+    pool = pool_addresses(c)
+    # underlay: the other hosts' node subnets, then (a host with nodes) proxy ARP and the table
+    under: list[str] = [
+        f"ip route replace {h.nodes} via {h.address}" for h in c.spec.hosts or [] if h is not me
+    ]
+    under_stop: list[str] = [
+        f"ip route del {h.nodes} via {h.address}" for h in c.spec.hosts or [] if h is not me
+    ]
+    if me is not None and nodes:
+        under += [f"ip neigh replace proxy {ip} dev {me.iface}" for ip in pool]
+        under_stop += [f"ip neigh del proxy {ip} dev {me.iface}" for ip in pool]
+        under.append(f"nft -f {state}/nft.conf")
+        under_stop.append(f"nft delete table ip {nft_table(c.name)}")
+        files[state / "nft.conf"] = template(
+            p.home,
+            "nft.conf",
+            cluster=c.name,
+            table=nft_table(c.name),
+            subnet=me.nodes,
+            destinations=", ".join(exempt_destinations(c)),
+        )
+    files[p.systemd_dir / f"{c.name}-underlay.service"] = template(
+        p.home,
+        "underlay-bridge.service",
+        cluster=c.name,
+        before=f"Before={' '.join(containers)}\n" if containers else "",
+        start=_exec(under, "ExecStart="),
+        stop=_exec(list(reversed(under_stop)), "ExecStop=-"),
+    )
+    # routes: through a local node, or through the first host that has nodes
+    via = [str(n.ip) for n in nodes] if nodes else [str(busy[0].address)]
+    one = via[0]
+    routes: list[str] = []
+    routes_stop: list[str] = []
+    for n in c.spec.nodes:
+        if n.pod_cidr is None:
+            continue
+        hop = n.ip if me is not None and n.host == me.name else c.host(n.host or "").address
+        routes.append(f"ip route replace {n.pod_cidr} via {hop}")
+        routes_stop.append(f"ip route del {n.pod_cidr} via {hop}")
+    routes += [
+        f"ip route replace {net.pods} via {one}",
+        f"ip route replace {net.services} via {one}",
+    ]
+    routes_stop += [f"ip route del {net.pods} via {one}", f"ip route del {net.services} via {one}"]
+    hops = f"via {one}" if len(via) == 1 else " ".join(f"nexthop via {v}" for v in via)
+    for ip in pool:
+        routes.append(f"ip route replace {ip}/32 {hops}")
+        routes_stop.append(f"ip route del {ip}/32")
+    after = [f"{c.name}-underlay.service", *containers]  # the underlay first, always
+    files[p.systemd_dir / f"{c.name}-routes.service"] = template(
+        p.home,
+        "routes-bridge.service",
+        cluster=c.name,
+        after=f"After={' '.join(after)}\nWants={' '.join(after)}\n",
+        start=_exec(routes, "ExecStart="),
+        stop=_exec(list(reversed(routes_stop)), "ExecStop=-"),
+    )
+    wants = [*containers, f"{c.name}-underlay.service", f"{c.name}-routes.service"]
+    files[p.systemd_dir / f"{c.name}.target"] = template(
+        p.home, "cluster.target", cluster=c.name, wants=" ".join(wants)
+    )
+    return files
+
+
 def node_routes(c: model.Cluster, verb: str, dev: str) -> str:
     """One route per node that has its pod /24 and is not the first control plane (the /21
     through it covers its own pods): the host reaches a worker's pods straight, not through
@@ -222,25 +362,42 @@ def node_routes(c: model.Cluster, verb: str, dev: str) -> str:
     )
 
 
+def route_units(c: model.Cluster, files: dict[Path, str]) -> list[Path]:
+    """The host route units among one host's files: the routes unit, and the underlay of a
+    bridge cluster (its content does not follow the pod CIDRs, but it is checked alike)."""
+    names = {f"{c.name}-routes.service", f"{c.name}-underlay.service"}
+    return [path for path in files if path.name in names]
+
+
 def routes_current(ctx: Context, c: model.Cluster) -> bool:
-    """The routes unit on the host that has one holds exactly what cluster.yaml renders."""
-    path = ctx.paths.systemd_dir / f"{c.name}-routes.service"
+    """The route units on the hosts that have one hold exactly what cluster.yaml renders."""
     for hf in per_host(ctx, c):
-        if path in hf.files and hf.host.read(path, sudo=needs_sudo(ctx, path)) != hf.files[path]:
-            return False
+        for path in route_units(c, hf.files):
+            if hf.host.read(path, sudo=needs_sudo(ctx, path)) != hf.files[path]:
+                return False
     return True
 
 
 def write_routes(ctx: Context, c: model.Cluster) -> None:
-    """The routes unit rendered again (the pod CIDRs changed) on the host that has one, then
-    reloaded and restarted so the routes follow."""
-    path = ctx.paths.systemd_dir / f"{c.name}-routes.service"
+    """The route units rendered again (the pod CIDRs changed) on the hosts that have one, then
+    reloaded and restarted so the routes follow; a bridge host's go through reconcile (the old
+    unit's ExecStop first)."""
     for hf in per_host(ctx, c):
-        if path not in hf.files:
+        paths = route_units(c, hf.files)
+        if not paths:
             continue
-        hf.host.write(path, hf.files[path], sudo=needs_sudo(ctx, path))
+        if c.is_bridge:
+            stale = stop_changed_route_units(ctx, c, hf)
+            for path in paths:
+                hf.host.write(path, hf.files[path], sudo=needs_sudo(ctx, path))
+            start_route_units(ctx, c, hf, stale)
+            continue
+        for path in paths:
+            hf.host.write(path, hf.files[path], sudo=needs_sudo(ctx, path))
         hf.host.run(["systemctl", "daemon-reload"], sudo=True)
-        hf.host.run(["systemctl", "restart", path.name], sudo=True)
+        for path in paths:
+            if path.name.endswith("-routes.service"):
+                hf.host.run(["systemctl", "restart", path.name], sudo=True)
 
 
 def render_routes_macvlan(ctx: Context, c: model.Cluster, me: model.Host) -> str:
@@ -379,13 +536,46 @@ def done(ctx: Context, cluster: model.Cluster | None = None) -> bool:
     return not stale_links(ctx, cluster)
 
 
+def stop_changed_route_units(ctx: Context, c: model.Cluster, hf: HostFiles) -> list[Path]:
+    """driver bridge: a host's route units undo their own work in ExecStop, so a unit whose
+    content is about to change is stopped while systemd still holds the old file (the exact
+    cleanup of the old topology). Returns what was stopped, for start_route_units."""
+    if not c.is_bridge:
+        return []
+    stale = [
+        path
+        for path in route_units(c, hf.files)
+        if hf.host.read(path, sudo=needs_sudo(ctx, path)) != hf.files[path]
+        and hf.host.is_active(path.name)
+    ]
+    for path in stale:
+        hf.host.run(["systemctl", "stop", path.name], sudo=True)
+    return stale
+
+
+def start_route_units(ctx: Context, c: model.Cluster, hf: HostFiles, stale: list[Path]) -> None:
+    """The rewritten units reloaded and started again; the routes unit only once the host's
+    bridge exists (its routes point into it; add node starts it after the first node)."""
+    if not stale:
+        return
+    hf.host.run(["systemctl", "daemon-reload"], sudo=True)
+    bridged = podman.exists(ctx.on(hf.host), "network", c.name)
+    for path in stale:
+        if path.name.endswith("-routes.service") and not bridged:
+            continue
+        hf.host.run(["systemctl", "start", path.name], sudo=True)
+
+
 def run(ctx: Context, cluster: model.Cluster | None = None) -> None:
     for hf in per_host(ctx, cluster):
+        c = cluster or ctx.require_cluster()
+        stale = stop_changed_route_units(ctx, c, hf)
         for path, content in hf.files.items():
             mode = 0o755 if path.suffix == ".script" else 0o644
             hf.host.write(path, content, sudo=needs_sudo(ctx, path), mode=mode)
         for path, target in hf.links.items():
             hf.host.symlink(path, target)
+        start_route_units(ctx, c, hf, stale)
     for name, h in ctx.node_hosts():
         c = cluster or ctx.require_cluster()
         for path in _stale_links_on(ctx, c, h, name if c.multi_host else None):

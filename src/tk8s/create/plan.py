@@ -20,6 +20,7 @@ from . import nodefs
 
 LB_POOL = 5  # LoadBalancer addresses: the tail of the pool (the single-host pool is 19)
 MESH_POOL = 1  # one address for the clustermesh-apiserver, just before the LoadBalancer tail
+BRIDGE_MAX_HOSTS = 8  # driver bridge: host k's nodes are 172.(23+k).N.0/24, 172.24 to 172.31
 
 
 class PlanError(Exception):
@@ -86,6 +87,8 @@ def validate_hosts(u: model.UserCluster) -> None:
     if s.hosts is None:
         if any(g.host not in (None, "auto") for g in s.nodes) or (net and net.router_hosts):
             raise PlanError("host placement (host:, router_hosts) needs spec.hosts")
+        if net is not None and net.driver is not None:
+            raise PlanError("spec.network.driver needs spec.hosts")
         return
     if s.gvisor:
         raise PlanError("gvisor is not supported on a multi-host cluster yet")
@@ -108,9 +111,32 @@ def validate_hosts(u: model.UserCluster) -> None:
     for r in net.router_hosts or []:
         if r not in names:
             raise PlanError(f"router host {r} is not in spec.hosts")
-    if net.router_hosts is not None and len(net.router_hosts) != (net.routers or 1):
+    if net.driver == "bridge":
+        validate_bridge(s)
+    elif net.router_hosts is not None and len(net.router_hosts) != (net.routers or 1):
         raise PlanError(f"router_hosts must name {net.routers or 1} hosts")
     parse_range(rng or "")
+
+
+def validate_bridge(s: model.UserSpec) -> None:
+    """What driver bridge cannot do: the bgp VIP (the router would hand a VIP packet to the host,
+    whose VIP route points back at the router), a VRRP pair (every host has a router of its own)
+    and more hosts than 172.24-31 hold."""
+    net = s.network
+    assert net is not None and s.hosts is not None
+    if net.ha == "bgp":
+        raise PlanError(
+            "driver bridge runs proxy mode only: the bgp VIP would loop between a router and "
+            "the host that routes to it"
+        )
+    if net.routers == 2:
+        raise PlanError("driver bridge runs one router per host; drop --routers 2")
+    if net.router_hosts is not None and net.router_hosts != [h.name for h in s.hosts]:
+        raise PlanError("driver bridge puts a router on every host; drop router_hosts")
+    if len(s.hosts) > BRIDGE_MAX_HOSTS:
+        raise PlanError(
+            f"driver bridge supports up to {BRIDGE_MAX_HOSTS} hosts (one 172.24-31.N.0/24 each)"
+        )
 
 
 # ---- several hosts: placement and the address range
@@ -194,6 +220,30 @@ def allocate(
         mesh=pool[len(pool) - tail],
         lb_range=ranges_text(pool[len(pool) - LB_POOL :]),
     )
+
+
+def allocate_bridge(pool: list[IPv4Address]) -> Allocation:
+    """driver bridge: the pool holds LAN addresses for the LoadBalancer pool and the Cluster
+    Mesh apiserver only (nodes, routers and the shim live in the hosts' own subnets), so it is
+    exactly MESH_POOL + LB_POOL long; router, shim and nodes are filled by the caller."""
+    need = MESH_POOL + LB_POOL
+    if len(pool) != need:
+        raise PlanError(
+            f"spec.network.range {ranges_text(pool)} has {len(pool)} addresses; driver bridge "
+            f"needs exactly {need}: {MESH_POOL} Cluster Mesh, {LB_POOL} LoadBalancer"
+        )
+    return Allocation(
+        router=pool[0],  # unused: network_bridge takes host 1's router
+        shim=None,
+        nodes=[],
+        mesh=pool[0],
+        lb_range=ranges_text(pool[MESH_POOL:]),
+    )
+
+
+def host_subnet(index: int, k: int) -> IPv4Network:
+    """driver bridge: host k (1-based, cluster.yaml order) keeps its nodes in 172.(23+k).N.0/24."""
+    return IPv4Network(f"172.{23 + k}.{index}.0/24")
 
 
 def node_region(c: model.Cluster) -> list[IPv4Address]:
@@ -341,15 +391,22 @@ def expand_nodes(
     *,
     ips: list[IPv4Address] | None = None,
     hosts: list[str] | None = None,
+    host_subnets: dict[str, IPv4Network] | None = None,
 ) -> list[model.Node]:
     """Each group becomes count nodes named <cluster>-control-plane-N / <cluster>-worker-N, with
     addresses .1 upwards (the router at .253 and the LB-IPAM pool are outside that range), or,
-    on several hosts, the given addresses and hosts in the same order."""
+    on several hosts, the given addresses and hosts in the same order; with driver bridge
+    (host_subnets) each node takes the next address, .1 upwards, of its own host's subnet."""
     nodes: list[model.Node] = []
     ip, cp, wk = 0, 0, 0
+    taken: dict[str, int] = {}
     for g in groups:
         for _ in range(g.count):
             ip += 1
+            if host_subnets is not None and hosts is not None:
+                where = hosts[ip - 1]
+                taken[where] = taken.get(where, 0) + 1
+                ips = [*(ips or []), host_subnets[where][taken[where]]]
             if g.role == "control-plane":
                 cp += 1
                 auto = f"{name}-control-plane-{cp}"
@@ -370,6 +427,34 @@ def expand_nodes(
     return nodes
 
 
+def network_bridge(
+    index: int,
+    lan: LanFacts,
+    rng: str,
+    alloc: Allocation,
+    hosts: list[str],
+) -> model.Network:
+    """driver bridge: nodes, gateway and router are host 1's (every host has its own, on its
+    Host entry); the LAN is recorded on its own; proxy mode, one router per host."""
+    first = host_subnet(index, 1)
+    by_index = network(index, None, "proxy", None, routers=1)
+    return by_index.model_copy(
+        update={
+            "nodes": first,
+            "gateway": first[254],
+            "router": first[253],
+            "lb_range": alloc.lb_range,
+            "range": rng,
+            "router_hosts": hosts,
+            "shim": None,
+            "mesh": alloc.mesh,
+            "driver": "bridge",
+            "lan": lan.subnet,
+            "lan_gateway": lan.gateway,
+        }
+    )
+
+
 def network_multi(
     index: int,
     lan: LanFacts,
@@ -379,6 +464,7 @@ def network_multi(
     routers: Literal[1, 2] | None,
     alloc: Allocation,
     router_hosts: list[str],
+    driver: model.Driver = "macvlan",
 ) -> model.Network:
     """The LAN is the node subnet and its gateway the router's upstream; the index still picks
     the pod and service subnets and the VIP."""
@@ -393,6 +479,7 @@ def network_multi(
             "router_hosts": router_hosts,
             "shim": alloc.shim,
             "mesh": alloc.mesh,
+            "driver": driver,
         }
     )
 
@@ -447,6 +534,18 @@ def resolve(
                     f"host {n} is on {lans[n].subnet} via {lans[n].gateway}, host {names[0]} on "
                     f"{first.subnet} via {first.gateway}; every host must share one LAN"
                 )
+        want_driver = s.network.driver or "macvlan"
+        if (
+            existing is not None
+            and existing.multi_host
+            and (existing.spec.network.driver or "macvlan") != want_driver
+        ):
+            # the pool is cut differently per driver: say so before the cut complains
+            raise PlanError(
+                f"cluster {u.metadata.name} is being created with driver {existing.driver}; "
+                f"rerun with the same --driver, or delete it first: "
+                f"tkctl delete cluster {u.metadata.name}"
+            )
         pool = parse_range(s.network.range)
         rng = ranges_text(pool)
         if any(ip not in first.subnet for ip in pool):
@@ -467,14 +566,43 @@ def resolve(
                     f"host {n}'s own address {lans[n].address} is inside spec.network.range {rng}"
                 )
         placed = place(s.nodes, names)
-        router_hosts = place_routers(s.network.router_hosts, names, want_routers)
-        shim = any(h.ssh is None for h in s.hosts)
-        alloc = allocate(pool, shim=shim, routers=want_routers, nodes=sum(g.count for g in s.nodes))
-        net = network_multi(
-            index, first, rng, s.network.ha, s.network.vip, want_routers, alloc, router_hosts
-        )
-        nodes = expand_nodes(u.metadata.name, s.nodes, index, ips=alloc.nodes, hosts=placed)
-        hosts = [model.Host(name=h.name, ssh=h.ssh, iface=lans[h.name].iface) for h in s.hosts]
+        if s.network.driver == "bridge":
+            alloc = allocate_bridge(pool)
+            net = network_bridge(index, first, rng, alloc, names)
+            subnets = {n: host_subnet(index, k) for k, n in enumerate(names, start=1)}
+            nodes = expand_nodes(
+                u.metadata.name, s.nodes, index, hosts=placed, host_subnets=subnets
+            )
+            hosts = [
+                model.Host(
+                    name=h.name,
+                    ssh=h.ssh,
+                    iface=lans[h.name].iface,
+                    address=lans[h.name].address,
+                    nodes=subnets[h.name],
+                    router=subnets[h.name][253],
+                )
+                for h in s.hosts
+            ]
+        else:
+            router_hosts = place_routers(s.network.router_hosts, names, want_routers)
+            shim = any(h.ssh is None for h in s.hosts)
+            alloc = allocate(
+                pool, shim=shim, routers=want_routers, nodes=sum(g.count for g in s.nodes)
+            )
+            net = network_multi(
+                index,
+                first,
+                rng,
+                s.network.ha,
+                s.network.vip,
+                want_routers,
+                alloc,
+                router_hosts,
+                s.network.driver or "macvlan",
+            )
+            nodes = expand_nodes(u.metadata.name, s.nodes, index, ips=alloc.nodes, hosts=placed)
+            hosts = [model.Host(name=h.name, ssh=h.ssh, iface=lans[h.name].iface) for h in s.hosts]
         if existing is not None:
             check_resume(u.metadata.name, existing, hosts, nodes, net)
     spec = model.Spec(
@@ -519,13 +647,24 @@ def check_resume(
                 f"cluster.yaml says host {h.name} on {old.iface}, the host now says {h.iface}; "
                 f"delete the cluster and create it again"
             )
+        if old is not None and old.address is not None and old.address != h.address:
+            # the other hosts route to it by this address
+            raise PlanError(
+                f"host {h.name} was at {old.address}, it is at {h.address} now; "
+                f"delete the cluster and create it again"
+            )
     if [(h.name, h.ssh) for h in was.hosts] != [(h.name, h.ssh) for h in hosts]:
         raise PlanError(
             f"cluster {name} is being created on hosts {', '.join(h.name for h in was.hosts)}; "
             f"rerun with the same --hosts, or delete it first: tkctl delete cluster {name}"
         )
     same = [(n.name, n.ip, n.host) for n in was.nodes] == [(n.name, n.ip, n.host) for n in nodes]
-    if not same or was.network.router_hosts != net.router_hosts or was.network.range != net.range:
+    if (
+        not same
+        or was.network.router_hosts != net.router_hosts
+        or was.network.range != net.range
+        or (was.network.driver or "macvlan") != net.driver
+    ):
         raise PlanError(
             f"cluster {name} is being created with another placement or range; rerun with the "
             f"same flags, or delete it first: tkctl delete cluster {name}"
@@ -592,7 +731,10 @@ def placement_lines(c: model.Cluster) -> list[str]:
         return []
     shim = c.spec.network.shim
     out = [
-        f"host {h.name}: {h.iface}" + (f" (this host, shim {shim})" if h.ssh is None else "")
+        f"host {h.name}: {h.iface}"
+        + (f" nodes {h.nodes} router {h.router}" if c.is_bridge else "")
+        + (f" (this host, shim {shim})" if h.ssh is None and not c.is_bridge else "")
+        + (" (this host)" if h.ssh is None and c.is_bridge else "")
         for h in c.spec.hosts or []
     ]
     out.append("placement: " + ", ".join(f"{n.name} {n.host}" for n in c.spec.nodes))

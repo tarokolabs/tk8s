@@ -1,6 +1,7 @@
 import pytest
 
 from tests.fixtures import (
+    HAPROXY_3CP,
     OP,
     SHOW_HAPROXY,
     bgp_router_answers,
@@ -454,7 +455,8 @@ def test_node_sizes_names_a_line_it_cannot_parse(ctx: Context, host: FakeHost) -
 
 # ---- several hosts
 
-from tests.fixtures import running_multi_answers  # noqa: E402
+from tests.fixtures import running_bridge_answers, running_multi_answers  # noqa: E402
+from tk8s.verify.ha import check_router  # noqa: E402
 from tk8s.verify.hosts import check_hosts  # noqa: E402
 from tk8s.verify.report import Report  # noqa: E402
 
@@ -691,3 +693,138 @@ def test_cilium_status_output_lands_under_the_clusters_logs(ctx: Context, host: 
     host.responses[("cilium", "status")] = Result(0, "KVStore: Ok", "")
     verify.run(ctx, only="cilium")
     assert host.files[ctx.state_dir / "logs" / "verify-cilium.out"] == "KVStore: Ok"
+
+
+def test_bridge_hosts_check_wants_the_route_units_the_table_and_the_proxy_entries(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    running_bridge_answers(hosts, ctx)
+    r = Report(ctx)
+    check_hosts(r)
+    assert hosts["a"].lines[-1] == (
+        "PASS  hosts: 3/3 reachable, target active, underlay and routes up, "
+        "LoadBalancer addresses answered"
+    )
+    assert not any(c.argv[:4] == ["ip", "-o", "link", "show"] for c in hosts["a"].calls)
+    hosts["b"].active.discard("demo-underlay.service")
+    hosts["c"].nft.clear()
+    hosts["a"].responses[("ip", "-j", "neigh", "show", "proxy")] = Result(
+        0, '[{"dst":"192.168.1.70","dev":"ens18","proxy":null}]\n', ""
+    )
+    r = Report(ctx)
+    check_hosts(r)
+    assert hosts["a"].lines[-1] == (
+        "FAIL  hosts — a: proxy ARP entries missing (192.168.1.71, 192.168.1.72, 192.168.1.73, "
+        "192.168.1.74, 192.168.1.75); b: demo-underlay.service inactive; "
+        "c: nft table tk8s-demo missing"
+    )
+
+
+def test_bridge_hosts_check_skips_the_table_and_entries_on_a_host_without_nodes(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    kept = [n for n in c.spec.nodes if n.host != "c"]
+    ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"nodes": kept})})
+    running_bridge_answers(hosts, ctx)
+    r = Report(ctx)
+    check_hosts(r)
+    assert hosts["a"].lines[-1].startswith("PASS  hosts: 3/3")
+    assert not any(c.argv[:2] == ["nft", "list"] for c in hosts["c"].calls)
+
+
+def test_bridge_router_check_reports_every_hosts_router(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    running_bridge_answers(hosts, ctx)
+    r = Report(ctx)
+    check_router(r)
+    passes = [ln for ln in hosts["a"].lines if ln.startswith("PASS  apiserver router")]
+    assert [ln.split("router ")[1].split(" healthy")[0] for ln in passes] == [
+        "demo-router-1 (172.24.0.253)",
+        "demo-router-2 (172.25.0.253)",
+        "demo-router-3 (172.26.0.253)",
+    ]
+    assert (r.passed, r.failed) == (3, 0)
+    assert ["curl", "-sk", "--max-time", "5", "https://172.24.0.253:6443/readyz"] in [
+        c.argv for c in hosts["a"].calls
+    ]
+
+
+def two_host_bridge(ctx: Context) -> None:
+    c = ctx.require_cluster()
+    hosts = [h for h in c.spec.hosts or [] if h.name != "c"]
+    nodes = [n for n in c.spec.nodes if n.host != "c"]
+    net = c.spec.network.model_copy(update={"router_hosts": ["a", "b"]})
+    ctx.cluster = c.model_copy(
+        update={"spec": c.spec.model_copy(update={"hosts": hosts, "nodes": nodes, "network": net})}
+    )
+    ctx.hosts.pop("c", None)
+
+
+def test_bridge_router_check_probes_each_router_and_knows_two_are_not_a_vrrp_pair(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    two_host_bridge(ctx)
+    running_bridge_answers(hosts, ctx)
+    two_cps = HAPROXY_3CP.replace(
+        "api                   demo-control-plane-3  UP         0 ms         4s\n", ""
+    )
+    for name, rt in (("a", "demo-router-1"), ("b", "demo-router-2")):
+        hosts[name].responses[("podman", "exec", rt, OP, "show", "haproxy")] = Result(
+            0, two_cps, ""
+        )
+    del hosts["a"].responses[("curl", "-sk", "--max-time", "5")]
+    hosts["a"].responses[("curl", "-sk", "--max-time", "5", "https://172.25.0.253:6443/readyz")] = (
+        Result(0, "", "")
+    )
+    hosts["a"].responses[("curl", "-sk", "--max-time", "5")] = Result(0, "ok", "")
+    r = Report(ctx)
+    check_router(r)
+    lines = [ln for ln in hosts["a"].lines if "apiserver router" in ln]
+    assert lines[0].startswith("PASS  apiserver router demo-router-1 (172.24.0.253) healthy")
+    assert lines[1].startswith("FAIL  apiserver router demo-router-2 (172.25.0.253)")
+    assert "readyz=''" in lines[1]
+    assert not any("VRRP" in ln or "vrrp" in ln for ln in hosts["a"].lines)
+    assert (r.passed, r.failed) == (1, 1)
+
+
+def test_bridge_hosts_check_covers_an_operator_outside_the_hosts(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    a = c.host("a").model_copy(update={"ssh": "tux@192.168.1.230"})
+    others = [h for h in c.spec.hosts or [] if h.name != "a"]
+    ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"hosts": [a, *others]})})
+    op = hosts["a"]  # ctx.host, now a machine outside the cluster's hosts (say writes here)
+    fakes: dict[str, FakeHost] = {**hosts, "a": FakeHost(label="tux@192.168.1.230")}
+    ctx.hosts = dict(fakes)
+    running_bridge_answers(fakes, ctx)
+    r = Report(ctx)
+    check_hosts(r)
+    assert op.lines[-1].startswith(
+        "FAIL  hosts — operator: demo-underlay.service inactive; "
+        "operator: demo-routes.service inactive"
+    )
+    op.active.update({"demo-underlay.service", "demo-routes.service"})
+    r = Report(ctx)
+    check_hosts(r)
+    assert op.lines[-1].startswith("PASS  hosts: 3/3 reachable")
+
+
+def test_tcproute_check_waits_for_a_listener_that_answers_late(
+    ctx: Context, host: FakeHost
+) -> None:
+    healthy(ctx, host)
+    host.responses[("curl", "-s", "-m", "8", "http://172.22.0.200:9000/hostname")] = [
+        Result(0, "", ""),
+        Result(0, "", ""),
+        Result(0, "echo-late", ""),
+    ]
+    verify.run(ctx, only="tcproute")
+    assert "PASS  TCPRoute reachable from host (backend echo-late)" in host.lines

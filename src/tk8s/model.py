@@ -12,6 +12,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 Role = Literal["control-plane", "worker"]
+# multi-host node network: macvlan puts every container on the LAN with a MAC of its own; bridge
+# keeps the nodes behind each host's own bridge, routed between hosts, for a virtual switch that
+# rejects frames from other MACs
+Driver = Literal["macvlan", "bridge"]
 NODE_NAME = r"^[a-z][a-z0-9-]*$"
 CLUSTER_NAME = r"^[a-z][a-z0-9-]{0,15}$"
 MEMORY = r"^[0-9]+[gm]$"
@@ -57,6 +61,7 @@ class UserNetwork(Strict):
     vip: IPv4Address | None = None
     range: str | None = Field(default=None, pattern=RANGE)  # multi-host: A-B on the hosts' LAN
     router_hosts: list[str] | None = None  # multi-host: where the router container(s) run
+    driver: Driver | None = None  # multi-host: how the containers sit on the LAN
 
 
 class UserSpec(Strict):
@@ -97,12 +102,16 @@ def node_image(k8s: str) -> str:
 
 
 class Host(Strict):
-    """A host of a multi-host cluster as plan recorded it, with the LAN interface the macvlan
-    network hangs off (the host's own default route interface)."""
+    """A host of a multi-host cluster as plan recorded it, with the LAN interface the node
+    network hangs off (the host's own default route interface). driver bridge records more: the
+    host's LAN address (the next hop of the other hosts' routes), its node subnet and its router."""
 
     name: str = Field(pattern=HOST_NAME)
     ssh: str | None = None
     iface: str
+    address: IPv4Address | None = None
+    nodes: IPv4Network | None = None
+    router: IPv4Address | None = None
 
 
 class Node(Strict):
@@ -135,6 +144,10 @@ class Network(Strict):
     # the LoadBalancer address reserved for the clustermesh-apiserver (its own LB-IPAM pool);
     # None on a cluster created before Cluster Mesh support
     mesh: IPv4Address | None = None
+    driver: Driver | None = None  # multi-host only; None (a file from before it) means macvlan
+    # driver bridge: the hosts' LAN (nodes/gateway/router above are then host 1's subnet)
+    lan: IPv4Network | None = None
+    lan_gateway: IPv4Address | None = None
 
     @model_validator(mode="after")
     def _vip_follows_ha(self) -> Network:
@@ -190,11 +203,26 @@ class Spec(Strict):
         for n in self.nodes:
             if n.host not in names:
                 raise ValueError(f"node host {n.host} is not in spec.hosts")
-        if net.router_hosts is None or len(net.router_hosts) != net.routers:
+        bridge = net.driver == "bridge"
+        if bridge and net.router_hosts != names:
+            raise ValueError("router_hosts must name every host, in order, with driver: bridge")
+        if not bridge and (net.router_hosts is None or len(net.router_hosts) != net.routers):
             raise ValueError(f"router_hosts must name {net.routers} hosts")
-        for r in net.router_hosts:
+        for r in net.router_hosts or []:
             if r not in names:
                 raise ValueError(f"router host {r} is not in spec.hosts")
+        recorded = [h for h in self.hosts if (h.address, h.nodes, h.router) != (None, None, None)]
+        if bridge:
+            if len(recorded) != len(self.hosts) or any(
+                None in (h.address, h.nodes, h.router) for h in self.hosts
+            ):
+                raise ValueError("every host needs address, nodes and router with driver: bridge")
+            if net.lan is None or net.lan_gateway is None:
+                raise ValueError(
+                    "spec.network.lan and lan_gateway are required with driver: bridge"
+                )
+        elif recorded or net.lan is not None or net.lan_gateway is not None:
+            raise ValueError("host subnets and the LAN are only recorded with driver: bridge")
         return self
 
 
@@ -231,8 +259,14 @@ class Cluster(Strict):
 
     @property
     def endpoint_ip(self) -> IPv4Address:
-        """What api.<cluster>.k8s resolves to: the router in proxy mode, the VIP in bgp mode."""
+        """What api.<cluster>.k8s resolves to on the operator: the router in proxy mode, the VIP
+        in bgp mode; with driver bridge the router of the operator's host (host 1 when it runs
+        no node), each node resolving it to its own host's router."""
         net = self.spec.network
+        if self.is_bridge:
+            router = self.entry_host.router
+            assert router is not None
+            return router
         return net.vip if net.vip is not None else net.router
 
     @property
@@ -244,6 +278,32 @@ class Cluster(Strict):
     @property
     def multi_host(self) -> bool:
         return self.spec.hosts is not None
+
+    @property
+    def driver(self) -> Driver:
+        """The multi-host node network driver; a cluster.yaml from before the field is macvlan."""
+        return self.spec.network.driver or "macvlan"
+
+    @property
+    def is_bridge(self) -> bool:
+        return self.multi_host and self.driver == "bridge"
+
+    def host(self, name: str) -> Host:
+        for h in self.spec.hosts or []:
+            if h.name == name:
+                return h
+        raise KeyError(f"cluster {self.name} has no host {name}")
+
+    @property
+    def operator_host(self) -> Host | None:
+        """The host tkctl runs on when it is one of the cluster's hosts (the entry without ssh)."""
+        return next((h for h in self.spec.hosts or [] if h.ssh is None), None)
+
+    @property
+    def entry_host(self) -> Host:
+        """driver bridge: whose router the operator's kubeconfig points at: the operator's own
+        host, or host 1 when the operator runs no node."""
+        return self.operator_host or (self.spec.hosts or [])[0]
 
     @property
     def host_names(self) -> list[str]:
@@ -272,6 +332,20 @@ class Cluster(Strict):
         """On a single host router-1 and -2 sit at .251/.252 of the node subnet; on several hosts
         at the two addresses after the floating one in the range."""
         net = self.spec.network
+        if self.is_bridge:
+            out: list[Router] = []
+            for k, h in enumerate(self.spec.hosts or [], start=1):
+                assert h.router is not None
+                out.append(
+                    Router(
+                        name=f"{self.name}-router-{k}",
+                        dir=f"router-{k}",
+                        ip=h.router,
+                        priority=None,
+                        host=h.name,
+                    )
+                )
+            return out
         hosts: list[str | None] = [None, None]
         if net.router_hosts is not None:
             hosts = list(net.router_hosts)

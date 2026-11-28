@@ -94,11 +94,13 @@ def check_router(r: Report) -> None:
     ready = _readyz(r, str(c.endpoint_ip))
     for rt in c.routers:
         try:
+            if c.is_bridge:  # every host's router is an entry of its own
+                ready = _readyz(r, str(rt.ip))
             if c.spec.network.ha == "proxy":
                 _check_proxy(r, c, rt, ready)
             else:
                 _check_bgp(r, c, rt, ready)
         except HostError:  # the router's host is away: that is the finding
             r.ng(f"apiserver router {_label(c, rt)}", f"host {rt.host} unreachable")
-    if len(c.routers) == 2:
+    if c.spec.network.routers == 2:
         _check_vrrp(r, c)

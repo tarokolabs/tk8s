@@ -106,11 +106,20 @@ def check_xff(r: Report) -> None:
 
 
 def check_tcproute(r: Report) -> None:
+    """Polled like the HTTPRoute: on a fresh cluster the TCP listener is programmed a little
+    after the HTTP one (seen on the lab: the first verify after create missed it once)."""
     if not r.gateway_ip:
         return
-    tcp = r.ctx.host.run(
-        ["curl", "-s", "-m", "8", f"http://{r.gateway_ip}:9000/hostname"], capture=True, check=False
-    ).stdout
+    tcp = ""
+    for _ in range(6):
+        tcp = r.ctx.host.run(
+            ["curl", "-s", "-m", "8", f"http://{r.gateway_ip}:9000/hostname"],
+            capture=True,
+            check=False,
+        ).stdout
+        if tcp:
+            break
+        time.sleep(r.ctx.options.poll_slow)
     if tcp:
         r.ok(f"TCPRoute reachable from host (backend {tcp})")
     else:

@@ -71,13 +71,21 @@ Create flags:
                          join later with: tkctl join node CLUSTER NODE
   --routers N            router containers: 1 (default) or 2 (VRRP between them, the nodes'
                          gateway .253 floats; stop one with systemctl stop NAME-router-1.service)
-  --hosts LIST           spread the nodes over several hosts on one LAN (macvlan): a comma list
-                         of [name=][user@]host[:port]; `local` (or name=local) is this host.
-                         Control planes, workers and routers go round-robin; needs --ip-range
+  --hosts LIST           spread the nodes over several hosts on one LAN (macvlan, or --driver
+                         bridge): a comma list of [name=][user@]host[:port]; `local` (or
+                         name=local) is this host. Control planes, workers and routers go
+                         round-robin; needs --ip-range
   --ip-range POOL        addresses reserved for the cluster on the hosts' LAN: A-B segments,
                          comma-separated, the end may be a last octet (192.168.1.64-70,
                          192.168.1.80-89); router, nodes, the operator's shim, the 6th from
-                         the end for Cluster Mesh, the last 5 as the LoadBalancer pool
+                         the end for Cluster Mesh, the last 5 as the LoadBalancer pool.
+                         With --driver bridge exactly 6: Cluster Mesh and the LoadBalancer pool
+  --driver macvlan|bridge
+                         multi-host node network (default macvlan: every container on the LAN
+                         with a MAC of its own; bridge: nodes behind each host's bridge, the
+                         hosts route to each other and answer for the LoadBalancer addresses,
+                         for a virtual switch that rejects other MACs, e.g. VMware without
+                         MAC spoofing)
   --mode NAME            a named topology, printed expanded under [plan]; cannot be combined
                          with --control-planes/--workers/--ha/--routers/--defer-join/-f:
                            lab   --control-planes 1 --workers 2 --ha proxy --routers 1

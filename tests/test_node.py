@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures import (
+    BRIDGE_YAML,
     OP,
     SHOW_HAPROXY,
     VBASH,
@@ -13,6 +14,7 @@ from tests.fixtures import (
     new_node_answers,
     phases_of,
     ready_host,
+    running_bridge_answers,
     two_router_user,
     vtysh_route,
 )
@@ -815,3 +817,58 @@ def test_delete_node_removes_container_volumes_unit_and_dir_on_its_host(
     for h in hosts.values():
         saved = model.load_text(h.files[ctx.state_dir / "cluster.yaml"])
         assert "demo-worker-2" not in [n.name for n in saved.spec.nodes]
+
+
+def test_next_ip_on_a_bridge_cluster_stays_in_the_hosts_subnet() -> None:
+    c = model.load_text(BRIDGE_YAML)
+    assert str(node_common.next_ip(c, "a")) == "172.24.0.3"
+    assert str(node_common.next_ip(c, "c")) == "172.26.0.2"
+
+
+def test_add_node_on_a_bridge_cluster_takes_an_address_in_the_hosts_subnet() -> None:
+    c = model.load_text(BRIDGE_YAML)  # a: 2 nodes, b: 2, c: 1
+    n = node_common.plan_add(c, model.NodeRequest(role="worker"))
+    assert (n.name, n.host, str(n.ip)) == ("demo-worker-3", "c", "172.26.0.2")
+    n = node_common.plan_add(c, model.NodeRequest(role="worker", host="a"))
+    assert (n.host, str(n.ip)) == ("a", "172.24.0.3")
+
+
+def test_add_node_on_a_bridge_host_restarts_its_routes_unit_after_the_node_is_up(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    assert c.status is not None
+    c = c.model_copy(update={"status": c.status.model_copy(update={"phase": "Ready"})})
+    ctx.cluster = c
+    ctx.save_cluster(c)
+    units.run(ctx)
+    running_bridge_answers(hosts, ctx)
+    for nd in c.spec.nodes:
+        h = hosts[nd.host or "a"]
+        h.podman.add(f"container:{nd.name}")
+        h.active.add(f"{nd.name}.service")
+    for h in hosts.values():
+        h.podman.add("network:demo")
+    hosts["a"].responses[("podman", "run", "--rm", "--entrypoint", "kubeadm")] = Result(
+        0, f"registry.k8s.io/kube-apiserver:v{c.spec.kubernetes}\n", ""
+    )
+    hosts["a"].responses[("cilium", "install")] = Result(
+        0, '      image: "quay.io/cilium/cilium:v1@sha256:a"\n', ""
+    )
+    new_node_answers(hosts["a"], "demo-worker-3", ready_after=1)
+    hosts["c"].responses[("podman", "exec", "demo-worker-3", "systemctl", "is-system-running")] = (
+        Result(0, "running\n", "")
+    )
+    hosts["c"].responses[("nproc",)] = Result(0, "8\n", "")
+    hosts["c"].files[Path("/proc/meminfo")] = "MemTotal:       32873260 kB\n"
+    ctx.request = model.NodeRequest(role="worker", host="c")
+    Runner([node_add.add_phase(join=False)], record=False).run(ctx)
+    a = argvs(hosts["c"])
+    start = a.index(["systemctl", "start", "demo-worker-3.service"])
+    assert ["systemctl", "stop", "demo-routes.service"] in a[:start]
+    assert ["systemctl", "start", "demo-underlay.service"] in a[:start]
+    assert ["systemctl", "restart", "demo-routes.service"] in a[start:]
+    assert (
+        "IP=172.26.0.2" in hosts["c"].files[ctx.paths.unit_dir / "demo" / "demo-worker-3.container"]
+    )
