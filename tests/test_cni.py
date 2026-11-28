@@ -293,4 +293,3 @@ def test_bridge_cilium_skips_unreachable_direct_routes_and_announces_nothing(
     assert [d["kind"] for d in docs] == ["CiliumLoadBalancerIPPool", "CiliumLoadBalancerIPPool"]
     assert docs[0]["spec"]["blocks"] == [{"start": "192.168.1.71", "stop": "192.168.1.75"}]
     assert docs[1]["spec"]["blocks"] == [{"start": "192.168.1.70", "stop": "192.168.1.70"}]
-

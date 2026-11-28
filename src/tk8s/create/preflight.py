@@ -8,7 +8,8 @@ the LAN cluster.yaml was planned for, no other cluster of the name lives on a ho
 carry the datapath, the network managers leave the shim interfaces alone, and nothing on the
 LAN already answers for an address of the range."""
 
-from ipaddress import IPv4Address
+import json
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
 from .. import hosts, model
@@ -17,6 +18,7 @@ from ..host import Host
 from ..phases import Context, Phase, PhaseFailed
 from . import nodefs
 from .plan import majority_warning, parse_range
+from .units import pool_addresses
 
 __all__ = ["PHASE", "PreflightError", "data_dirs"]
 
@@ -132,22 +134,112 @@ def check_host_fits(ctx: Context, nodes: list[model.Node] | None = None) -> str:
 
 def check_lan(ctx: Context, name: str, host: Host, want: model.Host) -> None:
     """The host is on the LAN cluster.yaml was planned for, by the same interface."""
-    net = ctx.require_cluster().spec.network
+    c = ctx.require_cluster()
+    subnet, gateway = lan_of(c)
     try:
         lan = hosts.lan_facts(host, name)
     except hosts.HostsError as err:
         raise PreflightError(str(err)) from err
-    if (lan.iface, lan.subnet, lan.gateway) != (want.iface, net.nodes, net.gateway):
+    if (lan.iface, lan.subnet, lan.gateway) != (want.iface, subnet, gateway):
         raise PreflightError(
             f"host {name}: on {lan.subnet} via {lan.iface} (gateway {lan.gateway}), "
-            f"cluster.yaml says {want.iface} on {net.nodes} (gateway {net.gateway})"
+            f"cluster.yaml says {want.iface} on {subnet} (gateway {gateway})"
         )
+
+
+def lan_of(c: model.Cluster) -> tuple[IPv4Network, IPv4Address]:
+    """The hosts' LAN: the node subnet itself with macvlan, its own fields with driver bridge."""
+    net = c.spec.network
+    if c.is_bridge:
+        assert net.lan is not None and net.lan_gateway is not None
+        return net.lan, net.lan_gateway
+    return net.nodes, net.gateway
+
+
+def _routes(host: Host, *args: str) -> list[dict[str, object]]:
+    r = host.run(["ip", "-j", "route", "show", *args], capture=True, check=False)
+    try:
+        data = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
+    except ValueError:
+        data = []
+    return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
+
+
+def check_bridge_host(ctx: Context, name: str, host: Host, want: model.Host) -> list[str]:
+    """What a host of a bridge cluster needs besides the macvlan checks: nft, nothing already
+    routed to its node subnet. Returns the hints worth a line (strict rp_filter, a forward
+    chain that drops), which tkctl does not change."""
+    c = ctx.require_cluster()
+    assert want.nodes is not None
+    if host.run(["nft", "--version"], capture=True, check=False).returncode != 0:
+        raise PreflightError(
+            f"host {name}: nft not found; driver bridge needs the nftables package"
+        )
+    # routes inside the subnet (root) or covering it (match), the default route aside
+    taken = _routes(host, "root", str(want.nodes)) + [
+        e for e in _routes(host, "match", str(want.nodes)) if e.get("dst") != "default"
+    ]
+    if taken:
+        e = taken[0]
+        raise PreflightError(
+            f"host {name}: {want.nodes} is already routed ({e.get('dst')} dev {e.get('dev')}); "
+            "the Docker default pools live in 172.17-31 too"
+        )
+    hints: list[str] = []
+    strict = max(
+        int(host.run(["sysctl", "-n", key], capture=True, check=False).stdout.strip() or 0)
+        for key in ("net.ipv4.conf.all.rp_filter", f"net.ipv4.conf.{want.iface}.rp_filter")
+    )
+    if strict == 1:
+        hints.append(
+            f"host {name}: rp_filter is strict (1); the cluster's routes keep replies on the "
+            "interface they came in by, but a routing change on the host can drop them"
+        )
+    ruleset = host.run(["nft", "list", "ruleset"], capture=True, check=False).stdout
+    table = ""
+    for line in ruleset.splitlines():
+        if line.startswith("table "):
+            table = line.removesuffix(" {").strip()
+        if "hook forward" in line and "policy drop" in line:
+            hints.append(
+                f"host {name}: a forward chain with policy drop ({table}); routed cluster traffic "
+                f"needs it to accept 172.24.0.0/13, 10.244.0.0/16 and {c.spec.network.range}"
+            )
+            break
+    return hints
+
+
+def check_lan_carries(ctx: Context) -> None:
+    """Whether the LAN carries frames for an address the switch did not assign: host 1 answers
+    ARP for the pool's first address and holds it on lo, host 2 pings it, both undone after. A
+    public cloud (or port security) fails here, and driver bridge cannot announce LoadBalancer
+    addresses there. One host: nothing to test from."""
+    c = ctx.require_cluster()
+    node_hosts = ctx.node_hosts()
+    if len(node_hosts) < 2:
+        ctx.say("  LAN carry test skipped (one host)")
+        return
+    (first_name, first), (second_name, second) = node_hosts[0], node_hosts[1]
+    iface = c.host(first_name).iface
+    probe = str(pool_addresses(c)[0])
+    first.run(["ip", "neigh", "replace", "proxy", probe, "dev", iface], sudo=True)
+    first.run(["ip", "route", "replace", f"{probe}/32", "dev", "lo"], sudo=True)
+    try:
+        r = second.run(["ping", "-c", "2", "-W", "1", probe], capture=True, check=False)
+    finally:
+        first.run(["ip", "neigh", "del", "proxy", probe, "dev", iface], sudo=True, check=False)
+        first.run(["ip", "route", "del", f"{probe}/32", "dev", "lo"], sudo=True, check=False)
+    if r.returncode != 0:
+        raise PreflightError(
+            "the LAN does not carry frames for addresses the switch did not assign (a public "
+            "cloud, or port security): driver bridge cannot announce LoadBalancer addresses here"
+        )
+    ctx.say(f"  LAN carry test: {probe} held by host {first_name}, answered host {second_name}")
 
 
 def check_operator(ctx: Context) -> None:
     """An operator that runs no node still needs the tools (kubectl, podman for the image
     list, sudo for its routes unit), the data tree, and a place on the cluster's LAN."""
-    net = ctx.require_cluster().spec.network
     if any(h is ctx.host for _, h in ctx.node_hosts()):
         return  # a node host: the per-host checks cover it
     check_tools(ctx)
@@ -156,9 +248,10 @@ def check_operator(ctx: Context) -> None:
         lan = hosts.lan_facts(ctx.host, "operator")
     except hosts.HostsError as err:
         raise PreflightError(str(err)) from err
-    if lan.subnet != net.nodes:
+    subnet, _ = lan_of(ctx.require_cluster())
+    if lan.subnet != subnet:
         raise PreflightError(
-            f"the operator host is not on the cluster's LAN ({net.nodes}; it is on "
+            f"the operator host is not on the cluster's LAN ({subnet}; it is on "
             f"{lan.subnet}); run tkctl on a host of that network"
         )
     ctx.say("  operator: tools, data tree and LAN ok (runs no node)")
@@ -263,6 +356,7 @@ def run_multi(ctx: Context) -> None:
     c = ctx.require_cluster()
     check_operator(ctx)
     found: dict[str, tuple[str, str]] = {}
+    hints: dict[str, list[str]] = {}
     for name, h in ctx.node_hosts():
         want = next(x for x in c.spec.hosts or [] if x.name == name)
         try:
@@ -276,11 +370,15 @@ def run_multi(ctx: Context) -> None:
         except PreflightError as err:
             raise PreflightError(f"host {name}: {err}") from err
         check_lan(ctx, name, h, want)
+        if c.is_bridge:
+            hints[name] = check_bridge_host(ctx, name, h, want)
         check_name_free(ctx, name, h)
         found[name] = (v, size)
     check_hostnames(ctx)
     check_kernels(ctx)
     check_addresses_free(ctx)
+    if c.is_bridge:
+        check_lan_carries(ctx)
     for name, h in ctx.node_hosts():
         sub = ctx.on(h)
         try:
@@ -295,6 +393,8 @@ def run_multi(ctx: Context) -> None:
             f"  host {name}: preflight ok: podman {v}, systemd, cgroup v2, swap off, host "
             f"bridge-nf off, ip_forward on, {ctx.paths.data_dir} owned by {me}, {size}"
         )
+        for hint in hints.get(name, []):
+            ctx.say(f"  {hint}")
     warning = majority_warning(c)
     if warning:
         ctx.say(f"  {warning}")

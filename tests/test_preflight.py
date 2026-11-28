@@ -358,3 +358,120 @@ def test_same_named_interrupted_create_without_units_on_a_host_is_refused(
         PhaseFailed, match=r"host c: a cluster named demo already exists there \(not managed"
     ):
         Runner([preflight.PHASE]).run(ctx)
+
+
+# ---- driver bridge
+
+NFT_OK = Result(0, "nftables v1.1.1 (Commodore Bullmoose)\n", "")
+RULESET = (
+    "table inet filter {\n\tchain forward {\n"
+    "\t\ttype filter hook forward priority filter; policy accept;\n\t}\n}\n"
+)
+
+
+def bridge_lans(hosts: dict[str, FakeHost]) -> None:
+    """The three hosts of BRIDGE_YAML as preflight expects them: nft there, nothing routed to
+    the host subnets, rp_filter loose, no dropping forward chain, the LAN carrying the pool."""
+    good_lans(hosts)
+    subnets = {"a": "172.24.0.0/24", "b": "172.25.0.0/24", "c": "172.26.0.0/24"}
+    for name, h in hosts.items():
+        iface = "eth0" if name == "c" else "ens18"
+        h.responses[("nft", "--version")] = NFT_OK
+        h.responses[("nft", "list", "ruleset")] = Result(0, RULESET, "")
+        h.responses[("sysctl", "-n", "net.ipv4.conf.all.rp_filter")] = Result(0, "0\n", "")
+        h.responses[("sysctl", "-n", f"net.ipv4.conf.{iface}.rp_filter")] = Result(0, "0\n", "")
+        h.responses[("ip", "-j", "route", "show", "root", subnets[name])] = Result(0, "[]\n", "")
+        h.responses[("ip", "-j", "route", "show", "match", subnets[name])] = Result(0, "[]\n", "")
+        h.responses[("ping",)] = Result(0, "2 packets transmitted, 2 received\n", "")
+
+
+def test_bridge_preflight_passes_checks_the_lan_and_compares_the_lan_not_the_subnet(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    Runner([preflight.PHASE]).run(ctx)
+    out = "\n".join(hosts["a"].lines)
+    for name in ("a", "b", "c"):
+        assert f"  host {name}: preflight ok: podman 5.4.2" in out
+    assert "  LAN carry test: 192.168.1.70 held by host a, answered host b" in out
+    a, b = argvs(hosts["a"]), argvs(hosts["b"])
+    assert ["ip", "neigh", "replace", "proxy", "192.168.1.70", "dev", "ens18"] in a
+    assert ["ip", "route", "replace", "192.168.1.70/32", "dev", "lo"] in a
+    assert ["ping", "-c", "2", "-W", "1", "192.168.1.70"] in b
+    assert ["ip", "neigh", "del", "proxy", "192.168.1.70", "dev", "ens18"] in a
+    assert ["ip", "route", "del", "192.168.1.70/32", "dev", "lo"] in a
+    probe = next(c for c in hosts["a"].calls if c.argv[:1] == ["xargs"])
+    assert len((probe.input or "").split()) == 6
+    assert "rp_filter is strict" not in out and "forward chain" not in out
+
+
+def test_bridge_preflight_refuses_a_host_without_nft_or_with_the_subnet_routed(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    hosts["b"].responses[("nft", "--version")] = Result(127, "", "nft: command not found\n")
+    with pytest.raises(
+        PhaseFailed, match=r"host b: nft not found; driver bridge needs the nftables package"
+    ):
+        Runner([preflight.PHASE]).run(ctx)
+    hosts["b"].responses[("nft", "--version")] = NFT_OK
+    hosts["c"].responses[("ip", "-j", "route", "show", "root", "172.26.0.0/24")] = Result(
+        0, '[{"dst":"172.26.0.0/24","dev":"docker0","protocol":"kernel"}]\n', ""
+    )
+    with pytest.raises(
+        PhaseFailed, match=r"host c: 172.26.0.0/24 is already routed \(172.26.0.0/24 dev docker0\)"
+    ):
+        Runner([preflight.PHASE]).run(ctx)
+    hosts["c"].responses[("ip", "-j", "route", "show", "root", "172.26.0.0/24")] = Result(
+        0, "[]\n", ""
+    )
+    hosts["a"].responses[("ip", "-j", "route", "show", "match", "172.24.0.0/24")] = Result(
+        0,
+        '[{"dst":"default","gateway":"192.168.1.1","dev":"ens18"},{"dst":"172.16.0.0/12","dev":"tun0"}]\n',
+        "",
+    )
+    with pytest.raises(
+        PhaseFailed, match=r"host a: 172.24.0.0/24 is already routed \(172.16.0.0/12 dev tun0\)"
+    ):
+        Runner([preflight.PHASE]).run(ctx)
+
+
+def test_bridge_preflight_warns_on_strict_rp_filter_and_a_dropping_forward_chain(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    hosts["b"].responses[("sysctl", "-n", "net.ipv4.conf.ens18.rp_filter")] = Result(0, "1\n", "")
+    hosts["c"].responses[("nft", "list", "ruleset")] = Result(
+        0,
+        RULESET.replace("policy accept", "policy drop").replace("inet filter", "inet firewalld"),
+        "",
+    )
+    Runner([preflight.PHASE]).run(ctx)
+    out = "\n".join(hosts["a"].lines)
+    assert (
+        "  host b: rp_filter is strict (1); the cluster's routes keep replies on the interface they came in by, but a routing change on the host can drop them"
+        in out
+    )
+    assert (
+        "  host c: a forward chain with policy drop (table inet firewalld); routed cluster traffic needs it to accept 172.24.0.0/13, 10.244.0.0/16 and 192.168.1.70-192.168.1.75"
+        in out
+    )
+    assert "host a: rp_filter" not in out and "host a: a forward" not in out
+
+
+def test_bridge_preflight_lan_carry_failure_is_refused_and_cleaned_up(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    hosts["b"].responses[("ping",)] = Result(1, "2 packets transmitted, 0 received\n", "")
+    with pytest.raises(
+        PhaseFailed, match=r"the LAN does not carry frames for addresses the switch did not assign"
+    ):
+        Runner([preflight.PHASE]).run(ctx)
+    a = argvs(hosts["a"])
+    assert ["ip", "neigh", "del", "proxy", "192.168.1.70", "dev", "ens18"] in a
+    assert ["ip", "route", "del", "192.168.1.70/32", "dev", "lo"] in a
