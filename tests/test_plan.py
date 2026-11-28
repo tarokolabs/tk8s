@@ -581,14 +581,9 @@ def test_a_segment_may_be_a_single_address() -> None:
     assert c.spec.network.mesh == ip(84)
 
 
-def test_multi_host_driver_defaults_to_macvlan_and_records_bridge() -> None:
+def test_multi_host_driver_defaults_to_macvlan_and_needs_hosts() -> None:
     c = resolved(multi_user(), lans=MULTI_LANS, operator="op")
     assert c.spec.network.driver == "macvlan"
-    u = multi_user()
-    assert u.spec.network is not None
-    net = u.spec.network.model_copy(update={"driver": "bridge"})
-    u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
-    assert resolved(u, lans=MULTI_LANS, operator="op").spec.network.driver == "bridge"
     single = model.UserCluster(
         metadata=model.Metadata(name="demo"),
         spec=model.UserSpec(nodes=[cp()], network=model.UserNetwork(driver="bridge")),

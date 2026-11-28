@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures import DEMO_USER, MULTI_YAML, resolved
+from tests.fixtures import BRIDGE_YAML, DEMO_USER, MULTI_YAML, resolved
 from tk8s import model
 
 GOOD = """\
@@ -271,7 +271,45 @@ def test_network_driver_is_absent_on_a_single_host_and_recorded_on_several() -> 
     assert c.spec.network.driver is None and c.driver == "macvlan"
     m = model.load_text(MULTI_YAML)
     assert m.spec.network.driver == "macvlan" and m.driver == "macvlan"  # the fixture says so
-    text = model.dumps(m).replace("driver: macvlan", "driver: bridge")
-    assert model.load_text(text).driver == "bridge"
+    assert model.load_text(BRIDGE_YAML).driver == "bridge"
     old = model.load_text(model.dumps(m).replace("    driver: macvlan\n", ""))  # pre-driver file
     assert old.spec.network.driver is None and old.driver == "macvlan"
+
+
+def test_bridge_cluster_derives_one_router_per_host_and_the_operators_endpoint() -> None:
+    c = model.load_text(BRIDGE_YAML)
+    assert c.is_bridge and c.driver == "bridge"
+    assert [(r.name, str(r.ip), r.host, r.dir) for r in c.routers] == [
+        ("demo-router-1", "172.24.0.253", "a", "router-1"),
+        ("demo-router-2", "172.25.0.253", "b", "router-2"),
+        ("demo-router-3", "172.26.0.253", "c", "router-3"),
+    ]
+    assert str(c.endpoint_ip) == "172.24.0.253"  # a is the operator
+    outside = model.load_text(
+        BRIDGE_YAML.replace(
+            "    - name: a\n      iface", "    - name: a\n      ssh: tux@192.168.1.230\n      iface"
+        )
+    )
+    assert outside.operator_host is None and str(outside.endpoint_ip) == "172.24.0.253"
+    assert str(c.host("b").nodes) == "172.25.0.0/24"
+    assert str(c.spec.network.lan) == "192.168.1.0/24"
+    assert model.load_text(model.dumps(c)) == c
+
+
+def test_bridge_router_hosts_must_list_every_host() -> None:
+    with pytest.raises(model.ClusterFileError, match="router_hosts must name every host"):
+        model.load_text(
+            BRIDGE_YAML.replace(
+                "    router_hosts:\n      - a\n      - b\n      - c\n",
+                "    router_hosts:\n      - a\n",
+            )
+        )
+
+
+def test_host_subnets_are_only_recorded_with_driver_bridge() -> None:
+    with pytest.raises(model.ClusterFileError, match="only recorded with driver: bridge"):
+        model.load_text(
+            MULTI_YAML.replace(
+                "      iface: ens18\n", "      iface: ens18\n      router: 192.168.1.64\n", 1
+            )
+        )

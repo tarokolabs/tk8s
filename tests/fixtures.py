@@ -157,6 +157,98 @@ status:
 """
 
 
+BRIDGE_YAML = """\
+apiVersion: taroko.io/v1alpha1
+kind: Cluster
+metadata:
+  name: demo
+spec:
+  kubernetes: "1.37.2"
+  cni: cilium
+  datapath: auto
+  gvisor: false
+  network:
+    index: 0
+    nodes: 172.24.0.0/24
+    gateway: 172.24.0.254
+    router: 172.24.0.253
+    ha: proxy
+    routers: 1
+    lb_range: 192.168.1.71-192.168.1.75
+    pods: 10.244.0.0/21
+    services: 10.98.0.0/24
+    range: 192.168.1.70-192.168.1.75
+    router_hosts:
+      - a
+      - b
+      - c
+    mesh: 192.168.1.70
+    driver: bridge
+    lan: 192.168.1.0/24
+    lan_gateway: 192.168.1.1
+  nodes:
+    - role: control-plane
+      name: demo-control-plane-1
+      ip: 172.24.0.1
+      cpu: 2
+      memory: 4g
+      join: true
+      host: a
+    - role: control-plane
+      name: demo-control-plane-2
+      ip: 172.25.0.1
+      cpu: 2
+      memory: 4g
+      join: true
+      host: b
+    - role: control-plane
+      name: demo-control-plane-3
+      ip: 172.26.0.1
+      cpu: 2
+      memory: 4g
+      join: true
+      host: c
+    - role: worker
+      name: demo-worker-1
+      ip: 172.24.0.2
+      cpu: 2
+      memory: 4g
+      join: true
+      host: a
+    - role: worker
+      name: demo-worker-2
+      ip: 172.25.0.2
+      cpu: 2
+      memory: 4g
+      join: true
+      host: b
+  hosts:
+    - name: a
+      iface: ens18
+      address: 192.168.1.230
+      nodes: 172.24.0.0/24
+      router: 172.24.0.253
+    - name: b
+      ssh: tux@192.168.1.231
+      iface: ens18
+      address: 192.168.1.231
+      nodes: 172.25.0.0/24
+      router: 172.25.0.253
+    - name: c
+      ssh: 192.168.1.232
+      iface: eth0
+      address: 192.168.1.232
+      nodes: 172.26.0.0/24
+      router: 172.26.0.253
+status:
+  phase: Creating
+  completed: {}
+  tk8s: test
+  node_capacity: true
+  operator: op
+"""
+
+
 _LAN = IPv4Network("192.168.1.0/24")
 _GW = IPv4Address("192.168.1.1")
 MULTI_LANS = {
