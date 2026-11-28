@@ -452,13 +452,13 @@ def test_bridge_preflight_warns_on_strict_rp_filter_and_a_dropping_forward_chain
     Runner([preflight.PHASE]).run(ctx)
     out = "\n".join(hosts["a"].lines)
     assert (
-        "  host b: rp_filter is strict (1); the cluster's routes keep replies on the interface they came in by, but a routing change on the host can drop them"
-        in out
-    )
+        "  host b: rp_filter is strict (1); the cluster's routes keep replies on the interface "
+        "they came in by, but a routing change on the host can drop them"
+    ) in out
     assert (
-        "  host c: a forward chain with policy drop (table inet firewalld); routed cluster traffic needs it to accept 172.24.0.0/13, 10.244.0.0/16 and 192.168.1.70-192.168.1.75"
-        in out
-    )
+        "  host c: a forward chain with policy drop (table inet firewalld); routed cluster "
+        "traffic needs it to accept 172.24.0.0/13, 10.244.0.0/16 and 192.168.1.70-192.168.1.75"
+    ) in out
     assert "host a: rp_filter" not in out and "host a: a forward" not in out
 
 

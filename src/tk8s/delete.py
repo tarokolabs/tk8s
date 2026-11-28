@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import kubeconfig, lifecycle, podman
-from .create.units import shim_name
+from .create.units import nft_table, pool_addresses, shim_name
 from .host import Host
 from .lifecycle import ClusterError
 from .mesh import ops as mesh
@@ -181,7 +181,7 @@ def _note_this_host_only(ctx: Context) -> None:
     if ctx.cluster is not None:
         return
     net = ctx.host.read(ctx.paths.unit_dir / ctx.cluster_name / f"{ctx.cluster_name}.network")
-    if net and "Driver=macvlan" in net:
+    if net and ("Driver=macvlan" in net or "Driver=bridge" in net):
         ctx.say(
             "  no cluster.yaml: cleaning this host only; other hosts keep their units until "
             "tkctl delete cluster runs there"
@@ -207,6 +207,7 @@ def unit_paths(ctx: Context) -> list[Path]:
         p.unit_dir / name,
         p.systemd_dir / f"{name}.target",
         p.systemd_dir / f"{name}-routes.service",
+        p.systemd_dir / f"{name}-underlay.service",
     ]
 
 
@@ -224,7 +225,7 @@ def units_run(ctx: Context) -> None:
 
 UNITS = Phase(
     "units",
-    "remove the Quadlet units, the target and the routes unit",
+    "remove the Quadlet units, the target and the route units",
     *per_host(units_done, units_run),
 )
 
@@ -296,7 +297,32 @@ def subnets(ctx: Context) -> list[str]:
         for n in ctx.cluster.spec.nodes
         if n.pod_cidr is not None and n.name != first
     ]
-    return [str(net.pods), str(net.services), *nodes]
+    out = [str(net.pods), str(net.services), *nodes]
+    if ctx.cluster.is_bridge:
+        # the other hosts' node subnets (this host's own is the bridge's connected route,
+        # podman's to remove) and the LoadBalancer addresses
+        me = next(
+            (h for h in ctx.cluster.spec.hosts or [] if ctx.hosts.get(h.name) is ctx.host), None
+        )
+        out += [str(h.nodes) for h in ctx.cluster.spec.hosts or [] if h is not me]
+        out += [f"{ip}/32" for ip in pool_addresses(ctx.cluster)]
+    return out
+
+
+def table_present(ctx: Context) -> bool:
+    """driver bridge (or a host whose network unit says so): the cluster's nftables table."""
+    name = ctx.cluster_name
+    c = ctx.cluster
+    if c is not None and not c.is_bridge:
+        return False
+    if c is None:
+        net = ctx.host.read(ctx.paths.unit_dir / name / f"{name}.network")
+        if not net or "Driver=bridge" not in net:
+            return False
+    r = ctx.host.run(
+        ["nft", "list", "table", "ip", nft_table(name)], sudo=True, capture=True, check=False
+    )
+    return r.returncode == 0
 
 
 def route_present(ctx: Context, subnet: str) -> bool:
@@ -305,21 +331,36 @@ def route_present(ctx: Context, subnet: str) -> bool:
 
 
 def routes_done(ctx: Context) -> bool:
-    return not any(route_present(ctx, s) for s in subnets(ctx))
+    return not any(route_present(ctx, s) for s in subnets(ctx)) and not table_present(ctx)
 
 
 def routes_run(ctx: Context) -> None:
     for s in subnets(ctx):
         if route_present(ctx, s):
             ctx.host.run(["ip", "route", "del", s], sudo=True)
-    if ctx.cluster is not None and ctx.cluster.multi_host:
+    c = ctx.cluster
+    if c is not None and c.is_bridge:
+        # the underlay unit's ExecStop did this when the target stopped; a host whose unit was
+        # already gone still holds the table and the proxy entries
+        me = next((h for h in c.spec.hosts or [] if ctx.hosts.get(h.name) is ctx.host), None)
+        if me is not None:
+            for ip in pool_addresses(c):
+                ctx.host.run(
+                    ["ip", "neigh", "del", "proxy", str(ip), "dev", me.iface],
+                    sudo=True,
+                    check=False,
+                )
+    if table_present(ctx):
+        ctx.host.run(["nft", "delete", "table", "ip", nft_table(ctx.cluster_name)], sudo=True)
+    if c is not None and c.multi_host and not c.is_bridge:
         # the shim goes with the routes unit; a host that never had one answers "not found"
-        ctx.host.run(["ip", "link", "del", shim_name(ctx.cluster.name)], sudo=True, check=False)
+        ctx.host.run(["ip", "link", "del", shim_name(c.name)], sudo=True, check=False)
 
 
 ROUTES = Phase(
     "routes",
-    "remove the host routes to the pod and service subnets (and the shim)",
+    "remove the host routes to the pod and service subnets (and the shim, or the bridge "
+    "cluster's nft table and proxy ARP entries)",
     *per_host(routes_done, routes_run),
 )
 
