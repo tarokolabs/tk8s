@@ -171,7 +171,8 @@ def check_bridge_host(ctx: Context, name: str, host: Host, want: model.Host) -> 
     chain that drops), which tkctl does not change."""
     c = ctx.require_cluster()
     assert want.nodes is not None
-    if host.run(["nft", "--version"], capture=True, check=False).returncode != 0:
+    # nft lives in /usr/sbin, which a plain user's PATH on Debian does not have: ask as root
+    if host.run(["nft", "--version"], sudo=True, capture=True, check=False).returncode != 0:
         raise PreflightError(
             f"host {name}: nft not found; driver bridge needs the nftables package"
         )
