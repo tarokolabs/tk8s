@@ -29,6 +29,18 @@ NM_TEXT = (
     "unmanaged-devices+=interface-name:tk8s-*\n"
 )
 NETWORKD_CONF = Path("/etc/systemd/network/90-tk8s-unmanaged.network")
+# driver bridge: the host routes (to the other hosts' subnets, the pods, the LoadBalancer
+# addresses) sit on the LAN interface, which networkd manages; by default networkd removes
+# routes it did not configure whenever it reconfigures the link (networkctl reload, netplan
+# apply, a restart), which cuts the cluster off until the underlay unit runs again
+NETWORKD_FOREIGN_CONF = Path("/etc/systemd/networkd.conf.d/90-tk8s.conf")
+NETWORKD_FOREIGN_TEXT = (
+    "# tk8s: the host routes of a bridge cluster (to the other hosts, the pod subnets, the\n"
+    "# LoadBalancer addresses) are in no .network file; keep them when a link is reconfigured.\n"
+    "[Network]\n"
+    "ManageForeignRoutes=no\n"
+    "ManageForeignRoutingPolicyRules=no\n"
+)
 NETWORKD_TEXT = (
     "# tk8s: the cluster shim interfaces (tk8s-*) are managed by tkctl's routes units\n"
     "[Match]\n"
@@ -272,6 +284,7 @@ def check_operator(ctx: Context) -> None:
         )
     if c.is_bridge:  # it routes to every host's subnet too
         check_bridge_routes(ctx, "operator", ctx.host)
+        unmanaged_drop_ins(ctx.host, bridge=True)
     ctx.say("  operator: tools, data tree and LAN ok (runs no node)")
 
 
@@ -308,15 +321,22 @@ def check_name_free(ctx: Context, name: str, host: Host) -> None:
         )
 
 
-def unmanaged_drop_ins(host: Host) -> None:
-    """NetworkManager and systemd-networkd are told, their own way, to leave tk8s-* alone."""
-    if host.exists(NM_CONF.parent.parent):
-        if host.read(NM_CONF, sudo=True) != NM_TEXT:
-            host.write(NM_CONF, NM_TEXT, sudo=True)
+def unmanaged_drop_ins(host: Host, *, bridge: bool = False) -> None:
+    """NetworkManager and systemd-networkd are told, their own way, to leave tk8s-* alone; a
+    reload only when a drop-in changed (networkd's reload reconfigures the LAN interface and
+    drops the routes a bridge cluster put there). A bridge host that runs networkd also gets
+    the networkd.conf drop-in that keeps foreign routes, and networkd restarted once for it,
+    before this cluster's routes exist."""
+    if host.exists(NM_CONF.parent.parent) and host.read(NM_CONF, sudo=True) != NM_TEXT:
+        host.write(NM_CONF, NM_TEXT, sudo=True)
         host.run(["nmcli", "general", "reload", "conf"], sudo=True, check=False)
-    if host.is_active("systemd-networkd"):
-        if host.read(NETWORKD_CONF, sudo=True) != NETWORKD_TEXT:
-            host.write(NETWORKD_CONF, NETWORKD_TEXT, sudo=True)
+    if not host.is_active("systemd-networkd"):
+        return
+    if bridge and host.read(NETWORKD_FOREIGN_CONF, sudo=True) != NETWORKD_FOREIGN_TEXT:
+        host.write(NETWORKD_FOREIGN_CONF, NETWORKD_FOREIGN_TEXT, sudo=True)
+        host.run(["systemctl", "restart", "systemd-networkd"], sudo=True)
+    if host.read(NETWORKD_CONF, sudo=True) != NETWORKD_TEXT:
+        host.write(NETWORKD_CONF, NETWORKD_TEXT, sudo=True)
         host.run(["networkctl", "reload"], sudo=True, check=False)
 
 
@@ -404,7 +424,7 @@ def run_multi(ctx: Context) -> None:
             data_dirs(sub)
         except PreflightError as err:
             raise PreflightError(f"host {name}: {err}") from err
-        unmanaged_drop_ins(h)
+        unmanaged_drop_ins(h, bridge=c.is_bridge)
         me = h.run(["id", "-un"], capture=True).stdout.strip()
         v, size = found[name]
         ctx.say(

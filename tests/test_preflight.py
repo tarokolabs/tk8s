@@ -289,6 +289,13 @@ def test_network_manager_and_networkd_get_unmanaged_drop_ins(
     assert "[Match]\nName=tk8s-*\n\n[Link]\nUnmanaged=yes\n" in nd
     assert ["networkctl", "reload"] in argvs(hosts["c"])
     assert Path("/etc/NetworkManager/conf.d/90-tk8s.conf") not in hosts["a"].files
+    # a rerun finds the drop-ins as they are: no reload (networkd's drops the routes a bridge
+    # cluster on the host put on the LAN interface)
+    for h in hosts.values():
+        h.calls.clear()
+    Runner([preflight.PHASE]).run(ctx)
+    assert ["networkctl", "reload"] not in argvs(hosts["c"])
+    assert ["nmcli", "general", "reload", "conf"] not in argvs(hosts["b"])
 
 
 def test_explicit_netkit_with_an_old_host_is_refused(
@@ -520,3 +527,25 @@ def test_bridge_preflight_refuses_a_route_to_another_hosts_subnet_too(
     )
     with pytest.raises(PhaseFailed, match=r"host a: 172.25.0.0/24 is already routed \(172.25"):
         Runner([preflight.PHASE]).run(ctx)
+
+
+def test_bridge_preflight_keeps_networkd_from_removing_foreign_routes(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    """networkctl reload (or any reconfiguration of the LAN interface) removes routes networkd
+    did not configure: a bridge host that runs networkd gets a tkctl-owned networkd.conf
+    drop-in, and networkd is restarted once, when the drop-in is new."""
+    ctx, hosts = bridge_ctx
+    bridge_lans(hosts)
+    hosts["b"].active.add("systemd-networkd")
+    Runner([preflight.PHASE]).run(ctx)
+    conf = Path("/etc/systemd/networkd.conf.d/90-tk8s.conf")
+    text = hosts["b"].files[conf]
+    assert "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n" in text
+    b = argvs(hosts["b"])
+    assert ["systemctl", "restart", "systemd-networkd"] in b
+    assert b.index(["systemctl", "restart", "systemd-networkd"]) < b.index(["networkctl", "reload"])
+    assert conf not in hosts["a"].files and conf not in hosts["c"].files  # no networkd there
+    hosts["b"].calls.clear()
+    Runner([preflight.PHASE]).run(ctx)
+    assert ["systemctl", "restart", "systemd-networkd"] not in argvs(hosts["b"])
