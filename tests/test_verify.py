@@ -454,7 +454,8 @@ def test_node_sizes_names_a_line_it_cannot_parse(ctx: Context, host: FakeHost) -
 
 # ---- several hosts
 
-from tests.fixtures import running_multi_answers  # noqa: E402
+from tests.fixtures import running_bridge_answers, running_multi_answers  # noqa: E402
+from tk8s.verify.ha import check_router  # noqa: E402
 from tk8s.verify.hosts import check_hosts  # noqa: E402
 from tk8s.verify.report import Report  # noqa: E402
 
@@ -691,3 +692,62 @@ def test_cilium_status_output_lands_under_the_clusters_logs(ctx: Context, host: 
     host.responses[("cilium", "status")] = Result(0, "KVStore: Ok", "")
     verify.run(ctx, only="cilium")
     assert host.files[ctx.state_dir / "logs" / "verify-cilium.out"] == "KVStore: Ok"
+
+
+def test_bridge_hosts_check_wants_the_route_units_the_table_and_the_proxy_entries(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    running_bridge_answers(hosts, ctx)
+    r = Report(ctx)
+    check_hosts(r)
+    assert hosts["a"].lines[-1] == (
+        "PASS  hosts: 3/3 reachable, target active, underlay and routes up, "
+        "LoadBalancer addresses answered"
+    )
+    assert not any(c.argv[:4] == ["ip", "-o", "link", "show"] for c in hosts["a"].calls)
+    hosts["b"].active.discard("demo-underlay.service")
+    hosts["c"].nft.clear()
+    hosts["a"].responses[("ip", "-j", "neigh", "show", "proxy")] = Result(
+        0, '[{"dst":"192.168.1.70","dev":"ens18","proxy":null}]\n', ""
+    )
+    r = Report(ctx)
+    check_hosts(r)
+    assert hosts["a"].lines[-1] == (
+        "FAIL  hosts — a: proxy ARP entries missing (192.168.1.71, 192.168.1.72, 192.168.1.73, "
+        "192.168.1.74, 192.168.1.75); b: demo-underlay.service inactive; "
+        "c: nft table tk8s-demo missing"
+    )
+
+
+def test_bridge_hosts_check_skips_the_table_and_entries_on_a_host_without_nodes(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    c = ctx.require_cluster()
+    kept = [n for n in c.spec.nodes if n.host != "c"]
+    ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"nodes": kept})})
+    running_bridge_answers(hosts, ctx)
+    r = Report(ctx)
+    check_hosts(r)
+    assert hosts["a"].lines[-1].startswith("PASS  hosts: 3/3")
+    assert not any(c.argv[:2] == ["nft", "list"] for c in hosts["c"].calls)
+
+
+def test_bridge_router_check_reports_every_hosts_router(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    ctx, hosts = bridge_ctx
+    running_bridge_answers(hosts, ctx)
+    r = Report(ctx)
+    check_router(r)
+    passes = [ln for ln in hosts["a"].lines if ln.startswith("PASS  apiserver router")]
+    assert [ln.split("router ")[1].split(" healthy")[0] for ln in passes] == [
+        "demo-router-1 (172.24.0.253)",
+        "demo-router-2 (172.25.0.253)",
+        "demo-router-3 (172.26.0.253)",
+    ]
+    assert (r.passed, r.failed) == (3, 0)
+    assert ["curl", "-sk", "--max-time", "5", "https://172.24.0.253:6443/readyz"] in [
+        c.argv for c in hosts["a"].calls
+    ]

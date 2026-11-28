@@ -588,6 +588,47 @@ def running_multi_answers(hosts: dict[str, FakeHost], ctx: Context) -> None:
                 bgp_router_answers(h, router=r.name, ips=cps)
 
 
+HAPROXY_3CP = (
+    "Proxy name            Role       Status    Req rate    Resp time    Last change\n"
+    "--------------------  ---------  --------  ----------  -----------  -------------\n"
+    "api                   FRONTEND   OPEN      0\n"
+    "api                   BACKEND    UP                    0 ms         4s\n"
+    "api                   demo-control-plane-1  UP         0 ms         4s\n"
+    "api                   demo-control-plane-2  UP         0 ms         4s\n"
+    "api                   demo-control-plane-3  UP         0 ms         4s\n"
+)
+
+
+def running_bridge_answers(hosts: dict[str, FakeHost], ctx: Context) -> None:
+    """The BRIDGE_YAML cluster up on its three hosts: targets and route units active, nodes
+    running, every host's haproxy router UP on the three control planes, the nft table and the
+    six proxy ARP entries on the hosts with nodes, the endpoint answering /readyz."""
+    c = ctx.require_cluster()
+    pool = [str(ip) for ip in units.pool_addresses(c)]
+    for name, h in hosts.items():
+        h.responses[("id", "-u")] = Result(0, "1000\n", "")
+        h.responses[("id", "-g")] = Result(0, "1000\n", "")
+        h.active.update({"demo.target", "demo-underlay.service", "demo-routes.service"})
+        h.files[ctx.paths.cni_dir / "bridge"] = "elf"
+        h.dirs.update({ctx.paths.data_dir, ctx.paths.clusters_dir, ctx.paths.wulin_dir})
+        if any(n.host == name for n in c.spec.nodes):
+            h.nft.add("ip tk8s-demo")
+            iface = c.host(name).iface
+            entries = ",".join(f'{{"dst":"{ip}","dev":"{iface}","proxy":null}}' for ip in pool)
+            h.responses[("ip", "-j", "neigh", "show", "proxy")] = Result(0, f"[{entries}]\n", "")
+        for n in c.spec.nodes:
+            if n.host == name:
+                h.responses[("podman", "exec", n.name, "systemctl", "is-system-running")] = Result(
+                    0, "running\n", ""
+                )
+        for r in c.routers:
+            if r.host == name:
+                h.responses[("podman", "exec", r.name, OP, "show", "haproxy")] = Result(
+                    0, HAPROXY_3CP, ""
+                )
+    hosts["a"].responses[("curl", "-sk", "--max-time", "5")] = Result(0, "ok", "")
+
+
 def mesh_ctx(
     data_dir: Path,
     name: str,

@@ -27,7 +27,11 @@ from .runtime import check_gvisor_network, check_runtimeclass_crun, check_runtim
 __all__ = ["NS", "PHASES", "Report", "VerifyError", "run"]
 
 CHECKS = [
-    ("hosts", "every host reachable, its target active, its shim up (several hosts)", check_hosts),
+    (
+        "hosts",
+        "every host reachable, its target active, its shim or route units up (several hosts)",
+        check_hosts,
+    ),
     ("nodes", "every node Ready", check_nodes),
     ("node-sizes", "capacity and allocatable follow cluster.yaml", check_node_sizes),
     ("kubelet", "no runtime cgroup errors in the kubelet log", check_kubelet),
