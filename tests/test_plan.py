@@ -8,6 +8,7 @@ from tests.fixtures import (
     MULTI_LANS,
     MULTI_YAML,
     bgp_user,
+    bridge_user,
     multi_user,
     resolved,
     two_router_user,
@@ -593,10 +594,79 @@ def test_multi_host_driver_defaults_to_macvlan_and_needs_hosts() -> None:
 
 
 def test_resume_with_another_driver_is_refused() -> None:
-    existing = resolved(multi_user(), lans=MULTI_LANS, operator="op")
-    u = multi_user()
+    existing = resolved(bridge_user(), lans=MULTI_LANS, operator="op")
+    u = bridge_user()
     assert u.spec.network is not None
-    net = u.spec.network.model_copy(update={"driver": "bridge"})
+    net = u.spec.network.model_copy(update={"driver": "macvlan"})
     u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
-    with pytest.raises(PlanError, match=r"another placement or range"):
+    with pytest.raises(
+        PlanError, match=r"created with driver bridge; rerun with the same --driver"
+    ):
         resolved(u, existing=existing, lans=MULTI_LANS, operator="op")
+
+
+def test_bridge_plan_gives_every_host_a_subnet_a_router_and_its_nodes() -> None:
+    c = resolved(bridge_user(), lans=MULTI_LANS, operator="op")
+    hosts = c.spec.hosts or []
+    assert [str(h.nodes) for h in hosts] == ["172.24.0.0/24", "172.25.0.0/24", "172.26.0.0/24"]
+    assert [str(h.router) for h in hosts] == ["172.24.0.253", "172.25.0.253", "172.26.0.253"]
+    assert [str(h.address) for h in hosts] == ["192.168.1.230", "192.168.1.231", "192.168.1.232"]
+    assert [(n.name, str(n.ip), n.host) for n in c.spec.nodes] == [
+        ("demo-control-plane-1", "172.24.0.1", "a"),
+        ("demo-control-plane-2", "172.25.0.1", "b"),
+        ("demo-control-plane-3", "172.26.0.1", "c"),
+        ("demo-worker-1", "172.24.0.2", "a"),
+        ("demo-worker-2", "172.25.0.2", "b"),
+    ]
+    net = c.spec.network
+    assert (str(net.mesh), net.lb_range) == ("192.168.1.70", "192.168.1.71-192.168.1.75")
+    assert net.range == "192.168.1.70-192.168.1.75"
+    assert (str(net.lan), str(net.lan_gateway)) == ("192.168.1.0/24", "192.168.1.1")
+    assert (str(net.nodes), str(net.gateway), str(net.router)) == (
+        "172.24.0.0/24",
+        "172.24.0.254",
+        "172.24.0.253",
+    )
+    assert net.router_hosts == ["a", "b", "c"] and net.shim is None and net.routers == 1
+    assert model.load_text(model.dumps(c)) == c
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"ha": "bgp"}, r"driver bridge runs proxy mode only"),
+        ({"routers": 2}, r"driver bridge runs one router per host"),
+        ({"range": "192.168.1.70-76"}, r"needs exactly 6"),
+        ({"range": "192.168.1.70-74"}, r"needs exactly 6"),
+    ],
+)
+def test_bridge_refusals_name_the_reason(change: dict[str, object], message: str) -> None:
+    u = bridge_user()
+    assert u.spec.network is not None
+    net = u.spec.network.model_copy(update=change)
+    u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
+    with pytest.raises(PlanError, match=message):
+        resolved(u, lans=MULTI_LANS, operator="op")
+
+
+def test_bridge_refuses_more_than_eight_hosts() -> None:
+    u = bridge_user()
+    hosts = [model.UserHost(name=f"h{i}", ssh=f"192.168.1.{100 + i}") for i in range(9)]
+    u = u.model_copy(update={"spec": u.spec.model_copy(update={"hosts": hosts})})
+    lans = {
+        h.name: LanFacts(
+            "eth0",
+            IPv4Network("192.168.1.0/24"),
+            IPv4Address("192.168.1.1"),
+            IPv4Address(f"192.168.1.{100 + i}"),
+        )
+        for i, h in enumerate(hosts)
+    }
+    with pytest.raises(PlanError, match=r"driver bridge supports up to 8 hosts"):
+        resolved(u, lans=lans, operator="op")
+
+
+def test_resume_of_a_pre_driver_cluster_stays_macvlan() -> None:
+    existing = model.load_text(MULTI_YAML.replace("    driver: macvlan\n", ""))
+    c = resolved(multi_user(), existing=existing, lans=MULTI_LANS, operator="op")
+    assert c.driver == "macvlan" and c.spec.network.driver == "macvlan"

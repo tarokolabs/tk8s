@@ -25,18 +25,22 @@ def next_name(c: model.Cluster, role: model.Role) -> str:
     return f"{base}{max(used, default=0) + 1}"
 
 
-def next_ip(c: model.Cluster) -> IPv4Address:
+def next_ip(c: model.Cluster, host: str | None = None) -> IPv4Address:
     """One past the highest node address. .200-.219 is the LB-IPAM pool and .253 the router,
     so .199 is the last node. On several hosts: the lowest free address of the range's node
-    region (after the router and shim addresses, before the LoadBalancer pool)."""
+    region (after the router and shim addresses, before the LoadBalancer pool); with driver
+    bridge the lowest free address, .1 to .252, of the host's own subnet."""
     net = c.spec.network.nodes
+    if c.is_bridge:
+        assert host is not None
+        return _next_ip_on_host(c, host)
     if c.spec.network.range is not None:
         return _next_ip_in_range(c)
     last = max(int(n.ip) - int(net.network_address) for n in c.spec.nodes)
-    host = last + 1
-    if host > 199:
+    offset = last + 1
+    if offset > 199:
         raise ClusterError(f"no free node address left in {net} (.200-.219 is the LB pool)")
-    return net.network_address + host
+    return net.network_address + offset
 
 
 def _next_ip_in_range(c: model.Cluster) -> IPv4Address:
@@ -47,6 +51,16 @@ def _next_ip_in_range(c: model.Cluster) -> IPv4Address:
             f"no free node address left in {c.spec.network.range} "
             f"(the last {LB_POOL} are the LoadBalancer pool)"
         )
+    return free
+
+
+def _next_ip_on_host(c: model.Cluster, host: str) -> IPv4Address:
+    subnet = c.host(host).nodes
+    assert subnet is not None
+    used = {n.ip for n in c.spec.nodes}
+    free = next((subnet[i] for i in range(1, 253) if subnet[i] not in used), None)
+    if free is None:
+        raise ClusterError(f"no free node address left in {subnet} on host {host}")
     return free
 
 
@@ -78,16 +92,17 @@ def plan_add(c: model.Cluster, req: model.NodeRequest) -> model.Node:
             "(the apiserver LB has five backend slots, the same limit create enforces)"
         )
     like = next((n for n in c.spec.nodes if n.role == req.role), c.first_control_plane)
+    where = host_for_request(c, req)
     return model.Node(
         role=req.role,
         name=next_name(c, req.role),
-        ip=next_ip(c),
+        ip=next_ip(c, where),
         cpu=req.cpu or like.cpu,
         memory=req.memory or like.memory,
         # cluster.yaml says what is true: the record phase writes join: true after kubeadm join
         # and Ready, so an add interrupted in between describes the node as not joined.
         join=False,
-        host=host_for_request(c, req),
+        host=where,
     )
 
 

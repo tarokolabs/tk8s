@@ -277,6 +277,25 @@ def multi_user() -> model.UserCluster:
     )
 
 
+def bridge_user() -> model.UserCluster:
+    """demo over the same three hosts with driver bridge: what BRIDGE_YAML is resolved from."""
+    return model.UserCluster(
+        metadata=model.Metadata(name="demo"),
+        spec=model.UserSpec(
+            hosts=[
+                model.UserHost(name="a"),
+                model.UserHost(name="b", ssh="tux@192.168.1.231"),
+                model.UserHost(name="c", ssh="192.168.1.232"),
+            ],
+            network=model.UserNetwork(range="192.168.1.70-75", driver="bridge"),
+            nodes=[
+                model.NodeGroup(role="control-plane", count=3),
+                model.NodeGroup(role="worker", count=2),
+            ],
+        ),
+    )
+
+
 def make_multi_ctx(host: FakeHost, data_dir: Path) -> tuple[Context, dict[str, FakeHost]]:
     """The MULTI_YAML cluster on three fake hosts: a is the operator (`host`), b and c are
     labelled like ssh hosts."""

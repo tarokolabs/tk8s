@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures import (
+    BRIDGE_YAML,
     OP,
     SHOW_HAPROXY,
     VBASH,
@@ -815,3 +816,9 @@ def test_delete_node_removes_container_volumes_unit_and_dir_on_its_host(
     for h in hosts.values():
         saved = model.load_text(h.files[ctx.state_dir / "cluster.yaml"])
         assert "demo-worker-2" not in [n.name for n in saved.spec.nodes]
+
+
+def test_next_ip_on_a_bridge_cluster_stays_in_the_hosts_subnet() -> None:
+    c = model.load_text(BRIDGE_YAML)
+    assert str(node_common.next_ip(c, "a")) == "172.24.0.3"
+    assert str(node_common.next_ip(c, "c")) == "172.26.0.2"
