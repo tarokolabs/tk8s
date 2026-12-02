@@ -1,13 +1,21 @@
-"""The README's command table is tkctl --help, and its phase tree is --list-phases."""
+"""Both READMEs (English, the default, and the Traditional Chinese README.zh-TW.md) carry the
+same command table and phase tree: the command table is tkctl --help, the phase tree is
+--list-phases, and each links the other and every doc."""
 
 import re
 from pathlib import Path
+
+import pytest
 
 from tk8s.cli import USAGE
 from tk8s.create import PHASES
 from tk8s.phases import tree
 
-README = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+ROOT = Path(__file__).resolve().parents[1]
+READMES = {
+    "README.md": "## Commands",
+    "README.zh-TW.md": "## 指令",
+}
 
 
 def verbs_in(block: str) -> set[str]:
@@ -19,28 +27,40 @@ def verbs_in(block: str) -> set[str]:
     return out
 
 
-def block_under(heading: str) -> str:
+def block_under(readme: str, heading: str) -> str:
     """The first fenced code block after a heading."""
-    start = README.index(heading)
-    open_ = README.index("```\n", start) + 4
-    return README[open_ : README.index("```", open_)]
+    start = readme.index(heading)
+    open_ = readme.index("```\n", start) + 4
+    return readme[open_ : readme.index("```", open_)]
 
 
-def test_readme_command_table_matches_help() -> None:
+@pytest.mark.parametrize("name", READMES)
+def test_readme_command_table_matches_help(name: str) -> None:
+    readme = (ROOT / name).read_text()
     usage = USAGE.split("Usage:")[1].split("\n\n")[0]
-    assert verbs_in(block_under("## 指令")) == verbs_in(usage)
+    assert verbs_in(block_under(readme, READMES[name])) == verbs_in(usage)
 
 
-def test_readme_phase_tree_is_list_phases() -> None:
+@pytest.mark.parametrize("name", READMES)
+def test_readme_phase_tree_is_list_phases(name: str) -> None:
+    readme = (ROOT / name).read_text()
     marker = "$ tkctl create cluster --list-phases\n"
-    start = README.index(marker) + len(marker)
-    block = README[start : README.index("```", start)]
+    start = readme.index(marker) + len(marker)
+    block = readme[start : readme.index("```", start)]
     assert block.rstrip("\n") == "\n".join(tree(PHASES))
 
 
-def test_readme_links_every_doc_and_the_docs_exist() -> None:
-    root = Path(__file__).resolve().parents[1]
-    linked = set(re.findall(r"\]\((docs/[a-z-]+\.md)\)", README))
+@pytest.mark.parametrize("name", READMES)
+def test_readme_links_every_doc_and_the_docs_exist(name: str) -> None:
+    readme = (ROOT / name).read_text()
+    linked = set(re.findall(r"\]\((docs/[a-z-]+\.md)\)", readme))
     assert linked == {"docs/architecture.md", "docs/node-image.md", "docs/development.md"}
     for rel in linked:
-        assert (root / rel).is_file(), rel
+        assert (ROOT / rel).is_file(), rel
+
+
+def test_readmes_link_each_other() -> None:
+    english = (ROOT / "README.md").read_text()
+    chinese = (ROOT / "README.zh-TW.md").read_text()
+    assert "(README.zh-TW.md)" in english.split("\n## ")[0]
+    assert "(README.md)" in chinese.split("\n## ")[0]

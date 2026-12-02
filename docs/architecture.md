@@ -1,6 +1,6 @@
 # 架構
 
-tk8s 在一台（或同一個 L2 上的多台）Linux 主機上以 podman 容器作為節點建立 Kubernetes 叢集。這份文件說明它的組成、檔案位置與設計理由；用法見 [README](../README.md)。
+tk8s 在一台（或同一個 L2 上的多台）Linux 主機上以 podman 容器作為節點建立 Kubernetes 叢集。這份文件說明它的組成、檔案位置與設計理由；用法見 [README](../README.zh-TW.md)（英文版 [README.md](../README.md)）。
 
 ## 兩層
 

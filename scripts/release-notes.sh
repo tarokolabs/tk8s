@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/tarokolabs/tk8s/$tag/install.sh | T
 tkctl create cluster
 \`\`\`
 
-需求與使用方式見 [README](https://github.com/tarokolabs/tk8s/blob/$tag/README.md)。
+需求與使用方式見 [README](https://github.com/tarokolabs/tk8s/blob/$tag/README.md)（[繁體中文版](https://github.com/tarokolabs/tk8s/blob/$tag/README.zh-TW.md)）。
 
 ## 本版 image 對照表
 

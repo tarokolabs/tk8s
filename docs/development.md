@@ -15,7 +15,7 @@ uv run tkctl create cluster --dry-run
 - 沒有假的可執行檔、沒有 monkeypatch `subprocess`：測試用 `FakeHost`，它記下每道指令與每個寫入的檔，並回答 `systemctl is-active`、`podman … exists` 這類問題。
 - 每個 phase 有全新、已完成、中斷後接續三種案例。
 - `tests/golden/` 是兩種拓樸的完整 `--dry-run` 輸出，更新時要說明原因（`UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py` 重新產生）。
-- README 的指令表與 phase 樹由測試固定：指令表是 `tkctl --help` 的動詞集合，phase 樹是 `--list-phases` 的逐字輸出。
+- README 有兩份：`README.md`（英文，預設）與 `README.zh-TW.md`（繁體中文），內容要一致，改一份就改另一份。兩份的指令表與 phase 樹都由測試固定：指令表是 `tkctl --help` 的動詞集合，phase 樹是 `--list-phases` 的逐字輸出，且兩份要互相連結。
 - 實際主機的驗證是 `e2e` workflow：每次 push 到 `main` 與每個 tag，在 GitHub runner 上以兩個 K8s 版本各建一個叢集、離線、`verify` 全部通過、節點不下載任何 image。PR 只跑 `ci`（lint 與 pytest）；要在 PR 分支跑 e2e 用 `gh workflow run e2e.yaml --ref <分支>`。
 
 兩條界線，越過要先討論再接受：`src/tk8s/host.py` 以外出現 `subprocess`（目前唯一的例外是 `phases.py` 查版本的 `git describe`）、樣板裡出現條件或迴圈。模組與函式的長度沒有硬性上限：一個檔或一個函式長到不好讀就拆，長度本身不是理由（`host.py` 三種 host 放一起、`units.render` 一次列完所有檔案，都是刻意的）。
