@@ -1,66 +1,68 @@
 # Taroko Kubernetes
 
-在一台或多台 Linux 主機上，以 podman 容器作為節點建立多節點 Kubernetes 叢集。一道指令完成建立，不需要事先修改任何設定檔。
+English | [繁體中文](README.zh-TW.md)
 
-> **這個 repo 只有平台本身。** 教材、工作負載與技術文件在 [tarokolabs/wulin](https://github.com/tarokolabs/wulin)。
-> `main` 是開發分支；穩定版用最新 [Release](https://github.com/tarokolabs/tk8s/releases) 的 tag。
+Multi-node Kubernetes clusters on one or more Linux hosts, with podman containers as the nodes. One command builds a cluster; there is no configuration file to edit first.
 
-## 需求
+> **This repo is the platform only.** Course material, workloads and technical write-ups live in [tarokolabs/wulin](https://github.com/tarokolabs/wulin).
+> `main` is the development branch; for a stable version use the tag of the latest [Release](https://github.com/tarokolabs/tk8s/releases).
 
-| 項目 | 說明 |
+## Requirements
+
+| Item | Notes |
 |---|---|
-| OS | Linux x86_64，**systemd**（Debian 13、Ubuntu 24.04、Fedora 等） |
-| 容器引擎 | **podman ≥ 5.4** |
+| OS | Linux x86_64 with **systemd** (Debian 13, Ubuntu 24.04, Fedora, …) |
+| Container engine | **podman ≥ 5.4** |
 | cgroup | v2 |
-| swap | 關閉：`sudo swapoff -a`，並註解 `/etc/fstab` 的 swap 行 |
-| 權限 | `sudo` 免密碼；每一道 sudo 指令執行時都會印出 |
-| 網路 | 第一次需要對外連線，下載約 3 GB（含 router image）；之後建叢集不需要網路 |
-| 其他 | `curl`、`git` |
-| 多主機（`--hosts`） | 每台主機都符合以上條件、在同一個 L2 網段，跑 `tkctl` 的機器能以金鑰 ssh 到每台並 `sudo -n`，ssh 登入的使用者用 POSIX shell（bash、sh）且 rc 檔不印東西（tkctl 讀的是指令輸出）；LAN 上保留一些位址給叢集（`--ip-range`，可以不連續）；主機有 `arping` 探測較快，沒有就用 ping。虛擬交換器要放行容器自己的 MAC（Proxmox／KVM／實體機都可以）；不放行的（VMware、Hyper-V、OpenStack 預設）用 `--driver bridge`，主機要有 `nft` |
+| swap | off: `sudo swapoff -a`, and comment out the swap line in `/etc/fstab` |
+| Privileges | passwordless `sudo`; every sudo command is printed as it runs |
+| Network | internet access the first time, about 3 GB of downloads (router image included); later clusters need no network |
+| Other | `curl`, `git` |
+| Multiple hosts (`--hosts`) | every host meets the above and sits on the same L2 segment; the machine running `tkctl` can ssh to each with a key and `sudo -n`; the ssh user runs a POSIX shell (bash, sh) whose rc files print nothing (tkctl reads command output); some LAN addresses are reserved for the cluster (`--ip-range`, need not be contiguous); `arping` on the hosts makes probing faster, ping is used otherwise. The virtual switch must let the containers' own MACs through (Proxmox, KVM and bare metal all do); where it does not (VMware, Hyper-V, OpenStack by default) use `--driver bridge`, which needs `nft` on the hosts |
 
-## 安裝
+## Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tarokolabs/tk8s/main/install.sh | sh
 ```
 
-指定版本：`curl -fsSL https://raw.githubusercontent.com/tarokolabs/tk8s/v2026.10.9/install.sh | TK_VERSION=v2026.10.9 sh`。
+A specific version: `curl -fsSL https://raw.githubusercontent.com/tarokolabs/tk8s/v2026.10.9/install.sh | TK_VERSION=v2026.10.9 sh`.
 
-`install.sh` 可重複執行：檢查前置條件，下載 `uv` 與 `kubectl` 到 `/usr/local/bin`，clone 到 `/opt/taroko/tk8s`，把 Python 3.14 與相依套件安裝到 `/opt/taroko/tk8s/.venv/`，把 `tkctl` 連結到 `/usr/local/bin`。不需要 source 任何 profile。
+`install.sh` can be rerun: it checks the prerequisites, downloads `uv` and `kubectl` into `/usr/local/bin`, clones into `/opt/taroko/tk8s`, installs Python 3.14 and the dependencies into `/opt/taroko/tk8s/.venv/` and links `tkctl` into `/usr/local/bin`. No profile needs sourcing.
 
-## 建第一個叢集
+## Your first cluster
 
 ```bash
 tkctl create cluster
 ```
 
-約三分鐘後印出 `cluster tk8s is ready`。接著：
+About three minutes later it prints `cluster tk8s is ready`. Then:
 
 ```bash
-tkctl use cluster tk8s      # 合進 ~/.kube/config 並切成目前的 context（原檔留在 ~/.kube/config.bak）
+tkctl use cluster tk8s      # merge into ~/.kube/config and make it the current context (the old file stays as ~/.kube/config.bak)
 kubectl get nodes
 ```
 
-名稱省略是 `tk8s`，節點是 `tk8s-control-plane-1`、`tk8s-worker-1`、`tk8s-worker-2`，另有一個 VyOS 的 `tk8s-router`：節點的預設閘道，也是 apiserver 的負載平衡。其他常見的拓樸：
+The name defaults to `tk8s`; the nodes are `tk8s-control-plane-1`, `tk8s-worker-1` and `tk8s-worker-2`, plus a VyOS `tk8s-router`: the nodes' default gateway and the apiserver load balancer. Other common topologies:
 
 ```bash
-tkctl create cluster demo --workers 3                  # 名稱 demo，三台 worker
-tkctl create cluster ha --control-planes 3              # 三台 control plane，HA
-tkctl create cluster ha --control-planes 3 --defer-join # 額外的 control plane 建好但不加入，供 HA 練習
-tkctl create cluster ha --control-planes 3 --ha bgp     # 同樣三台，apiserver 入口改走 BGP + ECMP 的 anycast VIP
-tkctl create cluster ha --mode ha                        # 3 control plane + 3 worker、bgp、兩台 router；[plan] 會印出展開的旗標
-tkctl create cluster demo --routers 2                    # 兩台 VyOS router 跑 VRRP，.253 在兩台之間漂移；停一台叢集照常
+tkctl create cluster demo --workers 3                  # named demo, three workers
+tkctl create cluster ha --control-planes 3              # three control planes, HA
+tkctl create cluster ha --control-planes 3 --defer-join # the extra control planes are built but not joined, for HA exercises
+tkctl create cluster ha --control-planes 3 --ha bgp     # the same three, but the apiserver entry is an anycast VIP over BGP + ECMP
+tkctl create cluster ha --mode ha                        # 3 control planes + 3 workers, bgp, two routers; [plan] prints the expanded flags
+tkctl create cluster demo --routers 2                    # two VyOS routers running VRRP, .253 floats between them; stop one and the cluster carries on
 tkctl create cluster ha --mode ha --hosts a=local,b=tux@192.168.1.231,c=192.168.1.232 --ip-range 192.168.1.64-79,192.168.1.208-223
-                                                         # 節點、router 分散到三台主機（macvlan，節點拿 LAN 的位址），任一台主機掛掉叢集照常
+                                                         # nodes and routers spread over three hosts (macvlan, the nodes take LAN addresses); the cluster carries on if any one host dies
 tkctl create cluster vm --hosts a=local,b=esx-b,c=esx-c --ip-range 192.168.1.70-75 --driver bridge --control-planes 3 --workers 2
-                                                         # 同上，但交換器不放行額外 MAC（VMware）：節點躲在各主機的 bridge 後面，主機之間路由互通
-tkctl create cluster sandbox --gvisor                   # 多一個 gvisor 的 RuntimeClass
-tkctl create cluster old --k8s 1.36.6                   # 次新版
+                                                         # as above, but the switch rejects extra MACs (VMware): the nodes sit behind each host's bridge, the hosts route between them
+tkctl create cluster sandbox --gvisor                   # adds a gvisor RuntimeClass
+tkctl create cluster old --k8s 1.36.6                   # the previous minor
 tkctl create cluster big --cpu 4 --memory 8G
-tkctl create cluster bare --skip-phases cni,addons    # 只做到 kubeadm，CNI 自己裝（叢集停在 Creating）
+tkctl create cluster bare --skip-phases cni,addons    # stop after kubeadm and install your own CNI (the cluster stays Creating)
 ```
 
-### 執行輸出
+### What it prints
 
 ```
 [preflight] check the host: podman, systemd, cgroup v2, swap, sudo, sysctls, data tree, node sizes
@@ -78,9 +80,9 @@ tkctl create cluster bare --skip-phases cni,addons    # 只做到 kubeadm，CNI 
 cluster demo is ready
 ```
 
-每個 `[phase]` 一行，其下是結果行；加 `-v`（放哪裡都行，`tkctl -v create …`）會多印每道指令一行 `$ …`，貼回去就能重跑（上面的範例是 `-v` 的輸出；寫入檔案的內容用 `--dry-run` 看）；`already done` 表示這一步先前已完成。中斷後再執行同一個指令，已完成的跳過、未完成的接著做；`tkctl describe cluster demo` 的 `Status:` 列出哪些 phase 何時完成、下一步是什麼。
+One line per `[phase]`, result lines below it. `-v` (anywhere on the command line, `tkctl -v create …`) adds a `$ …` line for every command, which you can paste back to rerun it (the sample above is `-v` output; see what gets written to files with `--dry-run`); `already done` marks a step finished earlier. Rerun the same command after an interruption and the finished steps are skipped while the rest continues; `Status:` in `tkctl describe cluster demo` lists which phases finished when and what comes next.
 
-步驟的切法仿照 kubeadm 的 phase，`--phase`、`--skip-phases`、`--list-phases` 的用法也一樣：
+The steps are cut the way kubeadm cuts its phases, and `--phase`, `--skip-phases` and `--list-phases` work the same way:
 
 ```
 $ tkctl create cluster --list-phases
@@ -108,122 +110,122 @@ addons             RuntimeClass, gVisor, metrics-server, local-path
   local-path         local-path-provisioner with PV data under the state dir
 ```
 
-`--phase kubeadm` 只執行那一棵子樹（`--phase init` 只執行那一步），`--skip-phases addons` 跳過，`--dry-run` 印出解析後的 `cluster.yaml`、全部 Quadlet unit 與 kubeadm 設定，不變更主機。
+`--phase kubeadm` runs only that subtree (`--phase init` only that step), `--skip-phases addons` skips one, and `--dry-run` prints the resolved `cluster.yaml`, every Quadlet unit and the kubeadm configuration without touching the host.
 
-## 日常操作
+## Day-to-day
 
 ```bash
-tkctl get clusters                 # 全部叢集：節點數、版本、狀態、網段
-tkctl describe cluster demo        # 節點、位址、Status、Router、供其他機器連線的路由指令
-tkctl verify cluster demo          # 逐項 PASS/FAIL/SKIP，任一 FAIL 結束碼 1
-tkctl stop cluster demo            # 停止所有節點，狀態與資料保留
-tkctl start cluster demo           # 啟動，等節點回報 Ready（最多約 7 分鐘），列出每個節點的狀態
-tkctl delete cluster demo          # 連同狀態目錄與 PVC 資料一併刪除
+tkctl get clusters                 # every cluster: node count, version, status, subnet
+tkctl describe cluster demo        # nodes, addresses, Status, Router, the route command for other machines
+tkctl verify cluster demo          # PASS/FAIL/SKIP per check, exit code 1 on any FAIL
+tkctl stop cluster demo            # stop every node, state and data stay
+tkctl start cluster demo           # start and wait for the nodes to report Ready (up to about 7 minutes), listing each node's status
+tkctl delete cluster demo          # remove it along with the state directory and the PVC data
 ```
 
-主機重新開機後叢集自動啟動，不需要 `start`。
+Clusters start by themselves after a host reboot; no `start` needed.
 
-### 新增與刪除節點
+### Adding and removing nodes
 
 ```bash
 tkctl add node demo --role worker                        # demo-worker-3
 tkctl add node demo --role control-plane --cpu 4         # demo-control-plane-2
-tkctl add node demo --role worker --no-join              # 建立並啟動，但不加入叢集
-tkctl add node demo --role worker --host c               # 多主機叢集：放到主機 c（省略就放節點最少的那台）
-tkctl join node demo demo-worker-4                       # 對它執行 kubeadm join
-tkctl delete node demo demo-worker-3                     # drain、停止、移除容器與 volume、自 cluster.yaml 移除
+tkctl add node demo --role worker --no-join              # create and start it, but do not join the cluster
+tkctl add node demo --role worker --host c               # multi-host cluster: put it on host c (default: the host with the fewest nodes)
+tkctl join node demo demo-worker-4                       # run kubeadm join on it
+tkctl delete node demo demo-worker-3                     # drain, stop, remove the container and volumes, drop it from cluster.yaml
 ```
 
-新節點的編號是同角色現有最大編號加一。`--defer-join` 建的 control plane 也是用 `join node` 加入。
+A new node takes the highest existing number of its role plus one. Control planes built with `--defer-join` are joined with `join node` too.
 
-### image
+### Images
 
-建叢集需要的全部 image（約 2 GB）由主機下載一次存入共用的 image store，之後每個叢集、每個節點都不再下載。
+Every image a cluster needs (about 2 GB) is downloaded once by the host into a shared image store; no cluster or node downloads it again.
 
 ```bash
-tkctl pull images                               # 預先下載，例如上課前；create 會自動做
-tkctl create cluster --phase nodes/cni-plugins  # 預先安裝 CNI plugins，不建叢集
-tkctl get images                                # 清單與是否已在 store（只看，不拉）
-TK_OFFLINE=1 tkctl create cluster               # 離線環境：缺任何 image 就列出並結束，不嘗試下載
+tkctl pull images                               # download ahead of time, e.g. before a class; create does it anyway
+tkctl create cluster --phase nodes/cni-plugins  # install the CNI plugins ahead of time, without a cluster
+tkctl get images                                # the list and whether each is in the store (looks only, pulls nothing)
+TK_OFFLINE=1 tkctl create cluster               # offline: list any missing image and stop, never try to download
 ```
 
-### 從主機與其他機器連進叢集
+### Reaching the cluster from the host and other machines
 
-主機上 LoadBalancer IP（節點網段的 `.201`–`.219`）、ClusterIP 與 pod IP 直接可達，不需要 port-forward。同一個區網的其他機器加一條到節點網段的路由即可，由主機轉送：
+On the host, LoadBalancer IPs (`.201`–`.219` of the node subnet), ClusterIPs and pod IPs are reachable directly, no port-forward. Other machines on the same LAN add one route to the node subnet and the host forwards:
 
 ```bash
-sudo ip route add 172.22.0.0/24 via <主機 IP>      # Linux；tkctl describe cluster 會印出填好位址的指令
-sudo route -n add 172.22.0.0/24 <主機 IP>          # macOS
-route add 172.22.0.0 mask 255.255.255.0 <主機 IP>  # Windows
+sudo ip route add 172.22.0.0/24 via <host IP>      # Linux; tkctl describe cluster prints the command with the addresses filled in
+sudo route -n add 172.22.0.0/24 <host IP>          # macOS
+route add 172.22.0.0 mask 255.255.255.0 <host IP>  # Windows
 ```
 
-多主機叢集的節點與 LoadBalancer IP 本來就在 LAN 上，區網內任何機器直接連得到，不用加路由；ClusterIP 只有操作台連得到（它的 routes unit 經 `tk8s-<名稱>` 這個 shim 介面把路由指進叢集）。`--driver bridge` 的叢集只有 LoadBalancer IP 在 LAN 上（由主機回答 ARP），節點位址與 ClusterIP 只有主機連得到。
+In a multi-host cluster the nodes and LoadBalancer IPs are on the LAN already, so any machine on it connects without a route; ClusterIPs are reachable only from the machine running tkctl (its routes unit points the routes into the cluster through the `tk8s-<name>` shim interface). In a `--driver bridge` cluster only the LoadBalancer IPs are on the LAN (the hosts answer ARP for them); node addresses and ClusterIPs are reachable from the hosts only.
 
-### 多主機
+### Multiple hosts
 
-`--hosts` 把節點容器與 router 分散到同一個 L2 的多台主機上，目的是沒有任何一台主機是單點。跑 `tkctl` 的機器是操作台，`cluster.yaml` 與 kubeconfig 在它上面；對其他主機的每一道指令都走 ssh，`-v` 印出來的是 `$ ssh tux@192.168.1.231 'sudo -n podman …'`，一樣可以手動重現。叢集跑起來後不依賴操作台：每台主機的 unit 重開機自己起來。
+`--hosts` spreads the node containers and the routers over several hosts on the same L2 so that no single host is a single point of failure. The machine running `tkctl` is the operator host: `cluster.yaml` and the kubeconfig live there, and every command for another host goes over ssh. `-v` prints them as `$ ssh tux@192.168.1.231 'sudo -n podman …'`, reproducible by hand like everything else. Once up, the cluster does not depend on the operator host: each host's units start on their own after a reboot.
 
-- 主機清單 `[名稱=][使用者@]主機[:port]` 以逗號分隔；寫 `local`（或 `名稱=local`）的那項是操作台自己，最多一項。ssh 的金鑰、ProxyJump 等由 `~/.ssh/config` 管，host key 要先手動 ssh 一次信任。
-- `--ip-range` 是 LAN 上保留給這個叢集的位址池：一段或多段 `A-B` 以逗號分隔，結尾可以只寫最後一組（`192.168.1.64-70,192.168.1.80-89`）。池依固定順序切：第一個是 router 的浮動位址（節點的閘道），`--routers 2` 時接著兩台 router 各一個，操作台若是節點主機再一個 shim，然後每個節點一個，池的最後 6 個：倒數第 6 個保留給 Cluster Mesh（clustermesh-apiserver 的位址），最後 5 個是 LoadBalancer 池，中間剩下的留給 `add node`。preflight 會對整個池 ARP 探測，有人在用就拒絕；池要在主機的網段內（網段、閘道、每台主機的介面由各自的預設路由查出）。
-- 放置：control plane 從第一台主機輪流、worker 接著輪、router 從第一台輪；`-f` 裡每個節點群組可寫 `host:` 固定在某台（省略或 `auto` 就輪流），router 用 `network.router_hosts`。三台 control plane 放兩台主機時總有一台持有多數，那台掉了 apiserver 就停，`plan` 與 preflight 會印警告（不拒絕）。
-- 節點網路是 Quadlet 的 macvlan network（預設），節點與 router 拿 LAN 的位址、固定的 MAC；router 仍是節點的預設閘道（它扮演 ToR），再轉給 LAN 的閘道。macvlan 讓主機自己連不到它上面的容器，所以操作台若同時是節點主機，會多一個 `tk8s-<名稱>` shim 介面；其他主機不需要。
-- `--driver bridge`（`-f` 寫 `spec.network.driver`）給虛擬交換器不放行「不是這張網卡的 MAC」的環境，見下一節；建立後不能改。
-- `--ha bgp` 跨主機時流量是非對稱的（去程經 router、回程由 control plane 直接回），主機之間的路徑不能有做狀態追蹤的東西：hypervisor 的防火牆（Proxmox 開著 firewall 時要在每台 node 設 `nf_conntrack_allow_invalid: 1`）、stateful switch 都會把回程之後的封包當成不合法丟掉，症狀是 ping 與握手都通、第一個資料封包就卡住。`--ha proxy` 是 haproxy 終結連線，流量對稱，沒有這個前提。
-- 每台主機各有一份 `cluster.yaml` 副本（`status.operator` 記著操作台）；在不是操作台的主機上 `get clusters` 會列出它並標 `managed from <操作台>`，其他動詞拒絕。
-- `tkctl stop`／`start`、`delete cluster`、`add node`（`--host` 指定主機）、`delete node`、`verify`（多一段 `[hosts]`）都支援多主機；沒有 `cluster.yaml` 的 `delete cluster` 只清操作台這台。
-- 不支援：`--gvisor`、`spec.network.nodes`／`router` 明寫、建立後增減主機、不在同一個 L2 的操作台；`tkctl pull images` 一次只對一台主機（create 的 images phase 會對每台做）。
+- The host list is `[name=][user@]host[:port]`, comma separated; the entry written `local` (or `name=local`) is the operator host itself, at most one. ssh keys, ProxyJump and the like are handled by `~/.ssh/config`; ssh each host once by hand first so its host key is trusted.
+- `--ip-range` is the pool of LAN addresses reserved for this cluster: one or more `A-B` ranges separated by commas, where the end of each range may give only its last octet (`192.168.1.64-70,192.168.1.80-89`). The pool is cut in a fixed order: the first address is the router's floating address (the nodes' gateway), then with `--routers 2` one for each router, then a shim address if the operator host also runs nodes, then one per node, and the last 6 of the pool: the sixth from the end is kept for Cluster Mesh (the clustermesh-apiserver address), the last 5 are the LoadBalancer pool, and whatever is left in between is for `add node`. Preflight ARP-probes the whole pool and refuses if anything answers; the pool must lie in the hosts' subnet (subnet, gateway and each host's interface come from its default route).
+- Placement: control planes round-robin from the first host, workers continue the round, routers round-robin from the first host; in `-f` each node group can pin `host:` (omitted or `auto` means round-robin), routers use `network.router_hosts`. With three control planes on two hosts one host always holds the majority and the apiserver stops when it dies; `plan` and preflight warn (without refusing).
+- The node network is a Quadlet macvlan network (the default): nodes and routers take LAN addresses with fixed MACs; the router is still the nodes' default gateway (it plays the ToR) and forwards to the LAN gateway. macvlan keeps a host from reaching its own containers, so when the operator host also runs nodes it gets an extra `tk8s-<name>` shim interface; other hosts need none.
+- `--driver bridge` (`spec.network.driver` in `-f`) is for virtual switches that reject frames from MACs that are not the NIC's own, see the next section; it cannot be changed after creation.
+- With `--ha bgp` across hosts the traffic is asymmetric (requests go through the router, replies come straight from the control plane), so nothing on the path between the hosts may track connection state: a hypervisor firewall (with Proxmox's firewall on, set `nf_conntrack_allow_invalid: 1` on every Proxmox node) or a stateful switch drops everything after the reply as invalid. The symptom is that ping and the handshake work and the first data packet hangs. `--ha proxy` terminates connections in haproxy, the traffic is symmetric, and there is no such requirement.
+- Every host keeps a copy of `cluster.yaml` (`status.operator` records the operator host); on a host that is not the operator, `get clusters` lists the cluster marked `managed from <operator>` and the other verbs refuse.
+- `tkctl stop`/`start`, `delete cluster`, `add node` (`--host` picks the host), `delete node` and `verify` (with an extra `[hosts]` section) all work across hosts; a `delete cluster` without a `cluster.yaml` cleans the operator host only.
+- Not supported: `--gvisor`, an explicit `spec.network.nodes`/`router`, adding or removing hosts after creation, an operator host on another L2; `tkctl pull images` works on one host at a time (the images phase of create does every host).
 
-### 多主機：`--driver bridge`
+### Multiple hosts: `--driver bridge`
 
-VMware 的 port group 預設拒絕 MAC address changes 與 Forged transmits，Hyper-V 沒開 MAC spoofing、OpenStack 開著 port security 也一樣：macvlan 容器自己的 MAC 出不了 VM 的網卡，而用這些平台的人通常改不了這個設定。`--driver bridge` 讓 LAN 上只出現主機的 MAC：
+VMware port groups reject MAC address changes and forged transmits by default, and so do Hyper-V without MAC spoofing and OpenStack with port security on: a macvlan container's own MAC never leaves the VM's NIC, and the people using these platforms usually cannot change that setting. `--driver bridge` puts only the hosts' MACs on the LAN:
 
-| 平台 | 用哪個 |
+| Platform | Use |
 |---|---|
-| Proxmox、KVM／libvirt、實體機、放行 MAC 的 vSwitch | `macvlan`（預設） |
-| VMware（沒開 MAC address changes／Forged transmits）、Hyper-V（沒開 MAC spoofing）、OpenStack（port security） | `--driver bridge` |
-| 公有雲（連交換器沒分配的 IP 都擋） | 兩種都不行，preflight 會說；改用每台一個單主機叢集 |
+| Proxmox, KVM/libvirt, bare metal, a vSwitch that lets MACs through | `macvlan` (default) |
+| VMware (MAC address changes/forged transmits off), Hyper-V (MAC spoofing off), OpenStack (port security) | `--driver bridge` |
+| Public cloud (even IPs the switch did not assign are blocked) | neither works, preflight says so; use one single-host cluster per machine instead |
 
-- 節點留在各主機自己的 podman bridge 後面，每台主機一個網段：主機 k（`--hosts` 的第 k 個）是 `172.(23+k).N.0/24`（主機 1 是 `172.24.N.0/24`，最多 8 台），bridge `.254` 是節點的預設閘道，router `.253`，節點自 `.1` 起。主機之間靜態路由互通，節點流量不 NAT（tkctl 在每台主機放一張自己的 nftables table `tk8s-<名稱>`，在 netavark 的 masquerade 之前替叢集內的目的位址綁一個不改位址的 NAT；節點連外還是從主機位址出去）。這裡主機就是 ToR；單主機與 macvlan 由 router 扮演的閘道角色，在 bridge 模式由主機承擔。
-- `--ip-range` 只放 LAN 位址給 LoadBalancer 與 Cluster Mesh 用：恰好 6 個，第 1 個給 clustermesh-apiserver、後 5 個是 LoadBalancer 池。每台有節點的主機替這 6 個位址回 ARP（逐一的 proxy ARP 項目，不開介面層級的 `proxy_arp`），把它們路由進自己的節點；Cilium 對送到任何節點的 LoadBalancer 流量都處理，所以 LAN 上任何機器不加路由就連得到。多台主機都回答，客戶端快取其中一台，那台掛了等 ARP 快取逾時換另一台（lab 實測：客戶端的 ARP 指著被停掉的主機時，LoadBalancer 中斷約 46 秒後自己切到活著的主機，主機回來後 60 秒內節點全部 Ready）；主機活著但節點壞了它仍會回答、既有連線切主機會斷，這是 bridge 模式的 HA 程度。`externalTrafficPolicy: Local` 的 Service 在這裡會退化（打到沒有 endpoint 的主機就被丟），Gateway API 不受影響。
-- 每台主機一個 router（`<名稱>-router-k`，haproxy）當自己節點的 apiserver 入口：主機掛掉只影響它自己的節點。操作台的 kubeconfig 指向操作台所在主機的 router（操作台不是節點主機時指主機 1 的）；`describe` 的 `Router:` 段列出每台的位址，apiserver 憑證涵蓋全部。
-- 每台主機兩個路由 unit：`<名稱>-underlay.service` 在容器之前跑（到其他主機網段的路由、proxy ARP、nftables table——NAT 的綁定在連線第一個封包就決定，所以 table 得先在），`<名稱>-routes.service` 在節點之後跑（每個節點的 pod /24、pod 與 service 網段、LoadBalancer 位址經本地節點）。沒有節點的主機（放置空著或 `delete node` 刪空）仍有網段、router 與路由，但不回 ARP，LB 流量交給第一台有節點的主機。
-- preflight 多查：每台有 `nft`（套件 `nftables`）、沒有既有路由蓋到主機網段（Docker 預設的位址池也在 172.17–31）、`rp_filter` 是 1 時提醒、forward chain 有 policy drop（firewalld、Docker）時提醒要放行哪些網段；主機 1 替池的第一個位址回 ARP、主機 2 ping 它，LAN 不承載未分配的位址（公有雲）就拒絕。主機用 systemd-networkd 時，tkctl 多寫一個自己的 `/etc/systemd/networkd.conf.d/90-tk8s.conf`（`ManageForeignRoutes=no`）並在第一次寫入時重啟 networkd：networkd 預設會在重新設定介面時（`networkctl reload`、`netplan apply`）刪掉不是它設的路由，而 bridge 模式的主機路由就在 LAN 介面上（lab 實測被刷掉過一次，叢集的 etcd 立刻失去多數）。
-- 不支援：`--ha bgp`（anycast VIP 的封包會在 router 與替它轉送的主機之間繞圈）、`--routers 2`（每台已各有一個）、超過 8 台主機；Cluster Mesh 只能接同為 bridge 且主機集合相同的叢集。
+- The nodes stay behind each host's own podman bridge, one subnet per host: host k (the k-th in `--hosts`) gets `172.(23+k).N.0/24` (host 1 is `172.24.N.0/24`, up to 8 hosts), the bridge at `.254` is the nodes' default gateway, the router is `.253`, the nodes start at `.1`. The hosts route to each other with static routes and node traffic is not NATed (tkctl installs its own nftables table `tk8s-<name>` on every host, which binds an address-preserving NAT for cluster destinations ahead of netavark's masquerade; nodes still leave for the internet from the host's address). Here the host is the ToR: the gateway role the router plays on a single host and with macvlan falls to the host in bridge mode.
+- `--ip-range` holds LAN addresses for LoadBalancer and Cluster Mesh only: exactly 6, the first for clustermesh-apiserver, the other 5 for the LoadBalancer pool. Every host with nodes answers ARP for these 6 addresses (per-address proxy ARP entries, not the interface-level `proxy_arp`) and routes them into its own nodes; Cilium handles LoadBalancer traffic arriving at any node, so any machine on the LAN connects without a route. Several hosts answer, a client caches one of them, and when that host dies the client moves to another once its ARP cache times out (measured in the lab: with the client's ARP pointing at the host that was shut down, the LoadBalancer was out for about 46 s before the client switched to a live host on its own; after the host came back every node was Ready within 60 s). A host whose nodes are broken but which is itself alive still answers, and existing connections break when the client switches hosts: that is the level of HA bridge mode gives. Services with `externalTrafficPolicy: Local` degrade here (traffic landing on a host with no endpoint is dropped); Gateway API is unaffected.
+- One router per host (`<name>-router-k`, haproxy) serves as the apiserver entry for that host's nodes, so a dead host affects only its own nodes. The operator's kubeconfig points at the router on the operator's host (host 1's when the operator runs no nodes); the `Router:` section of `describe` lists every host's address and the apiserver certificate covers them all.
+- Two route units per host: `<name>-underlay.service` runs before the containers (routes to the other hosts' subnets, proxy ARP, the nftables table: a NAT binding is decided by a connection's first packet, so the table must be there first), `<name>-routes.service` runs after the nodes (each node's pod /24, the pod and service ranges, the LoadBalancer addresses via the local nodes). A host without nodes (placement left it empty, or `delete node` emptied it) still has its subnet, router and routes but does not answer ARP; LB traffic falls to the first host with nodes.
+- Preflight also checks that every host has `nft` (package `nftables`), that no existing route covers a host subnet (Docker's default address pools are in 172.17–31 too), warns when `rp_filter` is 1 and when the forward chain has policy drop (firewalld, Docker), naming the ranges to allow; host 1 answers ARP for the first pool address and host 2 pings it, refusing where the LAN does not carry unassigned addresses (public cloud). On hosts running systemd-networkd, tkctl writes its own `/etc/systemd/networkd.conf.d/90-tk8s.conf` (`ManageForeignRoutes=no`) and restarts networkd the first time it writes it: by default networkd removes routes it did not create whenever an interface is reconfigured (`networkctl reload`, `netplan apply`), and bridge mode's host routes sit on the LAN interface (the lab saw them wiped once, and the cluster's etcd lost its majority at once).
+- Not supported: `--ha bgp` (anycast VIP packets would loop between a router and the host that forwards for it), `--routers 2` (every host already has one), more than 8 hosts; Cluster Mesh connects only clusters that are also bridge and on the same set of hosts.
 
-### 聯邦（Cluster Mesh）
+### Federation (Cluster Mesh)
 
-`connect` 把同一台操作台管理的幾個叢集接成 Cilium Cluster Mesh：pod 網路互通，同名的 Service 標成 global 後，任一叢集都打得到兩邊的 pod。用途是**藍綠換叢集**取代原地 `kubeadm upgrade`（新版 tk8s 建新叢集、workload 部署過去、入口切過去、舊的刪掉），同一套也給跨叢集的 HA 與分流。
+`connect` joins clusters managed from the same operator host into a Cilium Cluster Mesh: the pod networks reach each other, and once a Service of the same name is marked global, either cluster reaches the pods on both sides. The use case is **blue-green cluster replacement** instead of in-place `kubeadm upgrade` (a new tk8s builds a new cluster, the workloads are deployed over, the entry point switches, the old cluster is deleted); the same mechanism serves cross-cluster HA and traffic splitting.
 
 ```bash
-tkctl connect cluster a b           # 接起來（也可以一次三個以上；接進已有 mesh 的叢集會跟每個成員都接上）
-tkctl get clusters                  # MESH 欄：接了誰
-tkctl describe cluster a            # Mesh: 段：peers、global service 兩邊的 backend 數、入口位址
-tkctl verify cluster a --phase mesh # peers 都在、clustermesh status connected、對面的 pod 打得到
-tkctl disconnect cluster a b        # 斷開一對；delete cluster 會自己先斷
+tkctl connect cluster a b           # connect them (three or more at once works too; a cluster joining an existing mesh connects to every member)
+tkctl get clusters                  # MESH column: who it is connected to
+tkctl describe cluster a            # Mesh: section: peers, backend counts on both sides of each global service, entry addresses
+tkctl verify cluster a --phase mesh # every peer present, clustermesh status connected, the other side's pods reachable
+tkctl disconnect cluster a b        # disconnect a pair; delete cluster disconnects first on its own
 ```
 
-- 條件（`connect` 會核對，不過就拒絕並說明）：兩個叢集都 Running；都是這版之後建的（Cilium 的 `cluster.name`／`cluster.id` 裝的時候就要設好，之前建的要重建）；同一種形態（都單主機或都多主機且同驅動，混接不支援：單主機的節點躲在主機的 NAT 後面，LAN 上的節點連不到它們；bridge 叢集的節點只有它的主機有路由，所以還要同一組主機）；Cilium 版本差不超過一個 minor（藍綠升版時舊叢集的 Cilium 本來就可能舊一版）。
-- 每個叢集的 LB 池留了一個位址給 clustermesh-apiserver（單主機 `.200`，多主機池尾端倒數第 6 個），`connect` 時才會真的裝上去。
-- `connect` 做完會從兩邊探測對面：節點之間 ping，pod 之間以 HTTP 打對面 coredns 的 readiness（pod 沒有 NET_RAW，不能 ping）；探測失敗會印 `FAIL` 並以結束碼 1 收場，但 mesh 已經接上（問題在網路，`disconnect` 可以還原）。
-- global service 是 Cilium 原生的，tkctl 不包也不代標：兩邊同 namespace 同 name 的 Service 都加 `service.cilium.io/global: "true"`（一邊沒有 pod 也可以，流量就全去另一邊）；`service.cilium.io/shared: "false"` 讓這邊的 backend 不分享出去；`service.cilium.io/affinity: local|remote|none` 調偏好。`externalTrafficPolicy: Local` 的 Service 從 LoadBalancer 位址或 NodePort 進來只打本節點的 backend，對面永遠不算；叢集內用 ClusterIP 不受影響。
-- DNS：每個叢集的 cluster domain 是 `<名稱>.k8s`，pod 用短名（`echo`、`echo.default`、`echo.default.svc`）兩邊都通；寫死完整 FQDN 的 workload 搬叢集要改最後一段。
-- 對外入口：HTTP/HTTPS/gRPC 走 Gateway API（一個叢集一個入口位址，換叢集時外面只改一個位址，HTTPRoute 的權重就是逐步切流量的工具）；非 HTTP 走 LoadBalancer Service；前面已有外部負載平衡器時讓它只做 L4，L7 交給叢集裡的 Gateway。Cilium 的 Gateway controller 在 cilium-operator 重啟後可能不回來（上游 cilium/cilium#48083，`verify` 的 `cilium-operator` 檢查會指出），復原是 `kubectl -n kube-system rollout restart deploy/cilium-operator`。
-- 單主機之間（同一台主機的兩個叢集）也能接，e2e 就是這樣測的。主機若裝了 Docker，它把 `FORWARD` 預設 DROP，兩個 bridge 之間的 pod 流量會被擋，`connect` 的探測會指出，`sudo iptables -I DOCKER-USER -j ACCEPT` 放行。
-- tk8s 不提供外部 LB 或 DNS；lab 裡退掉舊叢集時客戶端要自己改用新叢集的位址。
+- Conditions (`connect` checks them and refuses with the reason): both clusters Running; both built with this version or later (Cilium's `cluster.name`/`cluster.id` must be set at install time, older clusters have to be rebuilt); the same shape (both single-host, or both multi-host with the same driver; mixing is unsupported: a single-host cluster's nodes sit behind the host's NAT where nodes on the LAN cannot reach them, and a bridge cluster's nodes are routed only by its hosts, so the hosts must match too); Cilium versions at most one minor apart (during a blue-green upgrade the old cluster's Cilium may well be one version behind).
+- Every cluster's LB pool keeps one address for clustermesh-apiserver (`.200` on a single host, the sixth from the end of the pool on multiple hosts); it is installed only at `connect`.
+- After connecting, `connect` probes the other side from both ends: nodes ping each other, pods hit the readiness endpoint of the remote coredns over HTTP (pods have no NET_RAW and cannot ping). A failed probe prints `FAIL` and exits 1, but the mesh is connected (the problem is in the network; `disconnect` undoes it).
+- Global services are native Cilium, tkctl neither wraps nor annotates them: add `service.cilium.io/global: "true"` to the Services of the same namespace and name on both sides (one side may have no pods, all traffic then goes to the other); `service.cilium.io/shared: "false"` keeps this side's backends from being shared; `service.cilium.io/affinity: local|remote|none` sets the preference. A Service with `externalTrafficPolicy: Local` entered through its LoadBalancer address or a NodePort uses only the node's own backends, never the other cluster's; ClusterIP inside the cluster is unaffected.
+- DNS: each cluster's domain is `<name>.k8s`; pods using short names (`echo`, `echo.default`, `echo.default.svc`) work on both sides, and workloads with the full FQDN hard-coded need the last label changed when they move clusters.
+- External entry: HTTP/HTTPS/gRPC go through Gateway API (one entry address per cluster, so switching clusters changes one address outside, and HTTPRoute weights are the tool for shifting traffic gradually); non-HTTP goes through LoadBalancer Services; with an external load balancer in front, let it do L4 only and leave L7 to the Gateway in the cluster. Cilium's Gateway controller may not come back after cilium-operator restarts (upstream cilium/cilium#48083; the `cilium-operator` check of `verify` points it out), the fix is `kubectl -n kube-system rollout restart deploy/cilium-operator`.
+- Single-host clusters (two clusters on the same host) connect too; that is how e2e tests it. If the host has Docker, which sets `FORWARD` to DROP, pod traffic between the two bridges is blocked; `connect`'s probe points it out, and `sudo iptables -I DOCKER-USER -j ACCEPT` lets it through.
+- tk8s provides no external LB or DNS; in a lab, clients switch to the new cluster's address themselves when the old one retires.
 
-藍綠升版的一次流程（`a` 舊、`b` 新）：
+A blue-green upgrade, step by step (`a` old, `b` new):
 
-1. 用新版 tk8s 建 `b`（同一批主機、同一個 LAN、不同 index）。
-2. `tkctl connect cluster a b`；`describe cluster a` 的 `Mesh:` 列出 `b`。
-3. 同一套 manifest 部署到 `b`（`kubectl --context b apply`、Helm 的另一個 release、Argo CD 多一個 destination），要跨叢集互找的 Service 兩邊都加 global annotation。
-4. `describe cluster a` 看每個 global service 兩邊的 backend 數；此時 `a` 的 pod 已經會打到 `b` 的 pod，反之亦然。
-5. 外部入口：在外部 LB 把 `b` 的 Gateway（或 LoadBalancer）位址加進 backend（位址抄 `describe cluster b` 的 `entrypoints:`），要逐步切就先給一部分權重，確認後把 `a` 的拿掉；用 DNS 同理，先降 TTL。
-6. `a` 的 Deployment 縮到 0 或刪掉；global service 讓 `a` 裡還沒搬的東西繼續找得到 `b` 的服務。
-7. `tkctl disconnect cluster a b`、`tkctl delete cluster a`（delete 會自己先 disconnect）。
+1. Build `b` with the new tk8s (same hosts, same LAN, a different index).
+2. `tkctl connect cluster a b`; `Mesh:` in `describe cluster a` lists `b`.
+3. Deploy the same manifests to `b` (`kubectl --context b apply`, a second Helm release, one more Argo CD destination); Services that must find each other across clusters get the global annotation on both sides.
+4. Check the backend counts of every global service on both sides in `describe cluster a`; by now pods in `a` reach pods in `b` and vice versa.
+5. External entry: add `b`'s Gateway (or LoadBalancer) address to the external LB's backends (copy it from `entrypoints:` in `describe cluster b`), give it part of the weight first if you want to shift gradually, then remove `a`'s once satisfied; with DNS do the same after lowering the TTL.
+6. Scale `a`'s Deployments to 0 or delete them; global services let workloads not yet moved out of `a` keep finding the services that now run in `b`.
+7. `tkctl disconnect cluster a b`, `tkctl delete cluster a` (delete disconnects first by itself).
 
-## 叢集定義檔
+## Cluster definition file
 
-要個別指定節點規格就寫定義檔，旗標在內部也是展開成這種格式（`tkctl describe cluster <名稱> -o yaml` 印的是展開後的 `cluster.yaml`，多了每個節點的位址與 `status`）：
+Write a definition file to size nodes individually; the flags expand into this format internally (`tkctl describe cluster <name> -o yaml` prints the expanded `cluster.yaml`, plus each node's address and `status`):
 
 ```yaml
 apiVersion: taroko.io/v1alpha1
@@ -248,115 +250,115 @@ spec:
       memory: 16G
     - role: control-plane
       count: 2
-      join: false            # 建立並啟動，但不加入叢集（預設 true）
-  network:                   # 省略即自動分配
+      join: false            # create and start, but do not join the cluster (default true)
+  network:                   # omit for automatic allocation
     nodes: 172.22.16.0/24
-    router: 172.22.16.253    # router 的位址，預設 .253
-    ha: proxy                # 目前只有 proxy
+    router: 172.22.16.253    # the router's address, default .253
+    ha: proxy                # proxy only for now
 ```
 
-多主機時多一段 `hosts`，`network` 改寫保留範圍（`nodes`、`router` 由 tkctl 從主機的 LAN 查出與切出，不能寫）：
+With multiple hosts there is a `hosts` section and `network` gives the reserved range instead (`nodes` and `router` are derived from the hosts' LAN by tkctl and cannot be written):
 
 ```yaml
 spec:
   hosts:
-    - name: pve-a              # 沒有 ssh：操作台自己
+    - name: pve-a              # no ssh: the operator host itself
     - name: pve-b
-      ssh: tux@192.168.1.231   # [使用者@]主機[:port]
+      ssh: tux@192.168.1.231   # [user@]host[:port]
     - name: pve-c
       ssh: 192.168.1.232
   network:
-    range: 192.168.1.64-70,192.168.1.80-89   # 可多段；driver: bridge 時恰好 6 個
+    range: 192.168.1.64-70,192.168.1.80-89   # several ranges allowed; exactly 6 addresses with driver: bridge
     ha: bgp
     routers: 2
-    router_hosts: [pve-a, pve-b]   # 省略就輪流
-    # driver: bridge               # 預設 macvlan；bridge 不能配 ha: bgp 與 routers: 2
+    router_hosts: [pve-a, pve-b]   # omitted: round-robin
+    # driver: bridge               # default macvlan; bridge cannot go with ha: bgp or routers: 2
   nodes:
     - role: control-plane
-      count: 3                 # 沒寫 host 就輪流：pve-a、pve-b、pve-c
+      count: 3                 # no host: round-robin over pve-a, pve-b, pve-c
     - role: worker
       count: 2
-      host: pve-c              # 固定放這台
+      host: pve-c              # pinned to this host
 ```
 
 ```bash
 tkctl create cluster -f tkdt.yaml
 ```
 
-`nodes` 每項是一組同規格節點，`count` 省略是 1，`name` 省略自動編號。`-f` 不能跟 `--control-planes`、`--workers`、`--cpu`、`--memory` 混用。
+Each `nodes` entry is a group of identical nodes; `count` defaults to 1 and `name` to automatic numbering. `-f` cannot be combined with `--control-planes`, `--workers`, `--cpu` or `--memory`.
 
-## 指令
+## Commands
 
-kubectl 風格，動詞在前，`-v`／`--verbose` 可以加在任何位置（多印每道 `$` 指令）。全部如下：
+kubectl style, verb first; `-v`/`--verbose` goes anywhere (prints every `$` command). The whole set:
 
 ```
-tkctl create cluster [名稱] [--control-planes N] [--workers N] [--cpu N] [--memory SIZE]
-                     [--k8s 版本] [--datapath auto|netkit|veth] [--gvisor] [--ha proxy|bgp] [--defer-join]
-                     [--routers 1|2] [--hosts 清單] [--ip-range A-B] [--driver macvlan|bridge] [--mode lab|ha] [-f cluster.yaml]
+tkctl create cluster [name] [--control-planes N] [--workers N] [--cpu N] [--memory SIZE]
+                     [--k8s version] [--datapath auto|netkit|veth] [--gvisor] [--ha proxy|bgp] [--defer-join]
+                     [--routers 1|2] [--hosts list] [--ip-range A-B] [--driver macvlan|bridge] [--mode lab|ha] [-f cluster.yaml]
                      [--allow-overlap] [--dry-run] [--phase P] [--skip-phases P,...] [--list-phases]
-tkctl delete cluster <名稱> [--yes] [--phase P] [--list-phases]
+tkctl delete cluster <name> [--yes] [--phase P] [--list-phases]
 tkctl get clusters
-tkctl describe cluster <名稱> [-o yaml]
-tkctl stop cluster <名稱>
-tkctl start cluster <名稱>
-tkctl use cluster <名稱>
-tkctl verify cluster <名稱> [--phase P] [--list-phases]
+tkctl describe cluster <name> [-o yaml]
+tkctl stop cluster <name>
+tkctl start cluster <name>
+tkctl use cluster <name>
+tkctl verify cluster <name> [--phase P] [--list-phases]
 tkctl connect cluster <a> <b> [<c>...]
 tkctl disconnect cluster <a> <b>
-tkctl add node <叢集> --role worker|control-plane [--cpu N] [--memory SIZE] [--host 名稱] [--no-join]
-tkctl join node <叢集> <節點>
-tkctl delete node <叢集> <節點> [--yes] [--phase P] [--list-phases]
-tkctl pull images [--k8s 版本] [--refresh]
-tkctl get images [--k8s 版本]
-tkctl delete images --k8s 版本 [--yes]
+tkctl add node <cluster> --role worker|control-plane [--cpu N] [--memory SIZE] [--host name] [--no-join]
+tkctl join node <cluster> <node>
+tkctl delete node <cluster> <node> [--yes] [--phase P] [--list-phases]
+tkctl pull images [--k8s version] [--refresh]
+tkctl get images [--k8s version]
+tkctl delete images --k8s version [--yes]
 tkctl version
 ```
 
-幾個規則：
+A few rules:
 
-- 名稱格式 `^[a-z][a-z0-9-]{0,15}$`，用於節點名稱與叢集 DNS 網域（`<名稱>.k8s`）。
-- `--control-planes` 要是奇數、最多 5；不論幾台，apiserver 的入口都是 `api.<名稱>.k8s:6443`，由 `.253` 的 VyOS router 服務。`--ha bgp` 時入口不是 router 本身而是 VIP `172.23.N.1`：每台 control plane 的 FRR 只在自己的 apiserver ready 時宣告它，router 對宣告中的 control plane 做 ECMP，整台 control plane 消失靠 BFD 約 1 秒收斂；`describe` 的 `Router:` 段列出 peers 與 next hop 數。
-- `--routers 2`：兩台 router `<名稱>-router-1`（.251）與 `-2`（.252）跑 VRRP，節點的閘道與 apiserver 入口仍是 `.253`，在兩台之間漂移（切換約 3 秒）。停一台用 `sudo systemctl stop <名稱>-router-1.service`（`podman stop` 幾秒後會被 systemd 拉回來）；一台停著時 `add node`／`delete node` 只重載跑著的那台，停著的回來時自己拿到新設定。`describe` 的 `Router:` 段列出兩台與 VRRP 狀態，`verify` 的 `[router]` 多一行檢查剛好一台 MASTER、一台 BACKUP。
-- `--hosts` 與 `--ip-range` 要一起給，把叢集分散到多台主機（見「多主機」）；`-f` 的對應寫法是 `spec.hosts` 與 `spec.network.range`；`--driver macvlan|bridge`（`spec.network.driver`）只在多主機有意義。
-- `connect cluster` 把兩個以上的叢集接成 Cilium Cluster Mesh，`disconnect cluster` 斷開一對（見「聯邦」）；兩邊要同一種形態（同為單主機、或同為多主機且同驅動；bridge 還要同一組主機）、Cilium 差不超過一個 minor，這版之前建的叢集要重建才能接。
-- `--mode lab|ha` 是拓樸縮寫，`[plan]` 會印出展開的旗標；不能跟 `--control-planes`、`--workers`、`--ha`、`--routers`、`--defer-join`、`-f` 混用。`ha` = `--control-planes 3 --workers 3 --ha bgp --routers 2`，`lab` = 預設的 `--control-planes 1 --workers 2 --ha proxy --routers 1`。
-- `--gvisor` 需要 veth datapath，會自動選；明確指定 `--datapath netkit` 加 `--gvisor` 會被拒絕。
-- `--memory` 接受 `4G`、`4096M`，`4Gi` 不行。
-- 節點的 capacity 就是它的 `cpu`／`memory`，allocatable 是再扣掉 kubeReserved（cpu 500m、memory 512Mi）與 evictionHard（memory 500Mi）：2 核 4G 的節點是 1500m／3084Mi，和一台同規格的 VM 跑 kubeadm 一樣。記憶體至少 2G，任一節點不能超過主機的核數或記憶體（preflight 會拒絕）。`verify` 的 `node sizes` 檢查這些數字。這版之前建的叢集仍回報整台主機，`verify` 對它們印 SKIP；要改過來就重建。
-- 每個叢集的 kubeconfig 以叢集命名（cluster `<名稱>`、user `<名稱>-admin`、context `<名稱>`），`use cluster` 把它合進 `~/.kube/config` 並切成目前的 context，其他叢集的項目留著，之後用 `kubectl config use-context <名稱>` 切換；`delete cluster` 會把自己的項目拿掉。`~/.kube/config` 裡不是 kubeconfig 的內容 tkctl 不會動。
-- 已完成的叢集再 `create` 會被拒絕；`delete cluster`、`delete node` 也有 `--phase`，中途失敗再執行一次會接續。
-- 環境變數一律 `TK_` 前綴：`TK_DATA_DIR` 變更資料根目錄（預設 `/opt/taroko`）、`TK_ASSUME_YES=1` 等同 `--yes`、`TK_OFFLINE=1` 不下載 image、cilium CLI 與 CNI plugins。`tkctl --help` 有完整清單。
-- `PATH` 上任何叫 `tkctl-<名字>` 的執行檔會變成 `tkctl <名字>`（規則同 kubectl 的 plugin）。
+- Names match `^[a-z][a-z0-9-]{0,15}$` and are used for node names and the cluster's DNS domain (`<name>.k8s`).
+- `--control-planes` must be odd, at most 5; whatever the count, the apiserver entry is `api.<name>.k8s:6443`, served by the VyOS router at `.253`. With `--ha bgp` the entry is not the router itself but the VIP `172.23.N.1`: FRR on each control plane announces it only while its own apiserver is ready, the router does ECMP over the announcing control planes, and when an entire control plane goes away, BFD converges in about 1 s; the `Router:` section of `describe` lists the peers and the number of next hops.
+- `--routers 2`: two routers `<name>-router-1` (.251) and `-2` (.252) run VRRP; the nodes' gateway and the apiserver entry stay at `.253`, floating between them (failover about 3 s). Stop one with `sudo systemctl stop <name>-router-1.service` (a router stopped with `podman stop` is restarted by systemd within seconds); while one is stopped, `add node`/`delete node` reload only the running one, and the stopped one picks up the new configuration when it returns. The `Router:` section of `describe` lists both with their VRRP state, and `[router]` in `verify` adds a check that exactly one is MASTER and one BACKUP.
+- `--hosts` and `--ip-range` go together and spread the cluster over several hosts (see "Multiple hosts"); in `-f` they are `spec.hosts` and `spec.network.range`; `--driver macvlan|bridge` (`spec.network.driver`) means something only with multiple hosts.
+- `connect cluster` joins two or more clusters into a Cilium Cluster Mesh and `disconnect cluster` separates a pair (see "Federation"); both sides must have the same shape (both single-host, or both multi-host with the same driver, and the same hosts for bridge) and Cilium versions at most one minor apart; clusters built before this version have to be rebuilt to connect.
+- `--mode lab|ha` is a topology shorthand and `[plan]` prints the expanded flags; it cannot be combined with `--control-planes`, `--workers`, `--ha`, `--routers`, `--defer-join` or `-f`. `ha` = `--control-planes 3 --workers 3 --ha bgp --routers 2`, `lab` = the defaults `--control-planes 1 --workers 2 --ha proxy --routers 1`.
+- `--gvisor` needs the veth datapath and selects it; an explicit `--datapath netkit` together with `--gvisor` is refused.
+- `--memory` accepts `4G` and `4096M`, not `4Gi`.
+- A node's capacity is its `cpu`/`memory`; allocatable subtracts kubeReserved (cpu 500m, memory 512Mi) and evictionHard (memory 500Mi): a 2-core 4G node has 1500m/3084Mi, the same as a VM of that size running kubeadm. Memory is at least 2G, and no node may exceed the host's cores or memory (preflight refuses). The `node sizes` check of `verify` confirms these numbers. Clusters built before this version still report the whole host, `verify` prints SKIP for them; rebuild to change that.
+- Each cluster's kubeconfig is named after the cluster (cluster `<name>`, user `<name>-admin`, context `<name>`); `use cluster` merges it into `~/.kube/config` and makes it the current context, leaving the other clusters' entries alone, so `kubectl config use-context <name>` switches later; `delete cluster` removes its own entries. tkctl does not touch anything in `~/.kube/config` that is not kubeconfig.
+- `create` on a finished cluster is refused; `delete cluster` and `delete node` take `--phase` too, and rerunning after a failure halfway continues where it stopped.
+- Environment variables all carry the `TK_` prefix: `TK_DATA_DIR` moves the data root (default `/opt/taroko`), `TK_ASSUME_YES=1` equals `--yes`, `TK_OFFLINE=1` downloads no images, cilium CLI or CNI plugins. `tkctl --help` has the full list.
+- Any executable named `tkctl-<word>` on `PATH` becomes `tkctl <word>` (the same rule as kubectl plugins).
 
-## 目錄配置
+## Layout on disk
 
 ```
-/opt/taroko/clusters/<名稱>/     # cluster.yaml、kubeconfig、storage/（PVC 資料）、logs/
-/opt/taroko/images/<K8s 版本>/   # 共用 image store
-/opt/taroko/clusters/<名稱>/router/  # VyOS 的設定（tkctl.boot），依 cluster.yaml 產生
+/opt/taroko/clusters/<name>/     # cluster.yaml, kubeconfig, storage/ (PVC data), logs/
+/opt/taroko/images/<K8s version>/   # shared image store
+/opt/taroko/clusters/<name>/router/  # the VyOS configuration (tkctl.boot), generated from cluster.yaml
 /opt/taroko/cni/                 # CNI plugins
-/opt/taroko/clusters/<名稱>/nodes/<節點>/  # 節點掛進去的 meminfo、NUMA node 與 kubelet 的保留量設定
-/etc/containers/systemd/<名稱>/  # 節點與 router 的 Quadlet unit；systemctl status <名稱>.target
-/etc/systemd/system/<名稱>-routes.service  # 主機到 pod／service 網段的路由；多主機時只有操作台有，兼建 tk8s-<名稱> 這個 macvlan shim
-/etc/systemd/system/<名稱>-underlay.service  # --driver bridge：每台主機都有，容器之前跑：主機間路由、LoadBalancer 的 proxy ARP、nftables table
+/opt/taroko/clusters/<name>/nodes/<node>/  # the meminfo, NUMA node and kubelet reservation settings mounted into the node
+/etc/containers/systemd/<name>/  # Quadlet units of the nodes and the router; systemctl status <name>.target
+/etc/systemd/system/<name>-routes.service  # routes from the host to the pod/service ranges; with multiple hosts only the operator host has it, and it also builds the tk8s-<name> macvlan shim
+/etc/systemd/system/<name>-underlay.service  # --driver bridge: on every host, runs before the containers: inter-host routes, proxy ARP for the LoadBalancer addresses, the nftables table
 ```
 
-多主機時每台主機都有這棵樹，但各放自己節點與 router 的檔；`cluster.yaml` 正本在操作台，其他主機是副本，kubeconfig 只在操作台。
+With multiple hosts every host has this tree but holds only the files of its own nodes and router; the authoritative `cluster.yaml` is on the operator host, the other hosts keep copies, and the kubeconfig exists only on the operator host.
 
-## 延伸閱讀
+## Further reading
 
-- [架構](docs/architecture.md)：phase 的執行機制、程式碼導讀、網段、狀態目錄、router 與 apiserver 的入口、主機的 sysctl 與 sudo。
-- [節點 image 與共用 image store](docs/node-image.md)：節點與 router image 的內容、自行建置、store 為什麼唯讀。
-- [開發](docs/development.md)：測試規範、CI、版本政策、與 v1 的差異。
+- [Architecture](docs/architecture.md): how phases run, a tour of the code, subnets, the state directory, the router and the apiserver entry, the host's sysctls and sudo.
+- [Node image and the shared image store](docs/node-image.md): what the node and router images contain, building your own, why the store is read-only.
+- [Development](docs/development.md): test conventions, CI, the version policy, differences from v1.
 
-## 想參與
+## Contributing
 
-- 發現問題、想提需求 → 開 [issue](https://github.com/tarokolabs/tk8s/issues/new)
-- 還不確定要不要做、想討論方向 → 開 [Discussion](https://github.com/tarokolabs/tk8s/discussions)
-- **不確定該開哪個 → 開 issue 就好**，維護者會幫你轉
+- Found a problem or want a feature → open an [issue](https://github.com/tarokolabs/tk8s/issues/new)
+- Not sure it should be done, want to discuss direction → open a [Discussion](https://github.com/tarokolabs/tk8s/discussions)
+- **Not sure which → just open an issue**, the maintainers will move it
 
-進度看 [Taroko Roadmap](https://github.com/orgs/tarokolabs/projects/1)。
+Progress is on the [Taroko Roadmap](https://github.com/orgs/tarokolabs/projects/1).
 
-## 授權
+## License
 
-本專案採 **GPL-2.0-or-later**（GNU GPL v2，或依你的選擇任何更新版本），見 [LICENSE](LICENSE)。
+**GPL-2.0-or-later** (GNU GPL v2, or at your option any later version), see [LICENSE](LICENSE).
