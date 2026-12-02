@@ -116,6 +116,7 @@ def render(
             p.home,
             "cluster-bridge.network",
             cluster=c.name,
+            mtu=net_mtu,
             nodes=me.nodes,
             gateway=bridge_gateway(me),
             router_ip=me.router,

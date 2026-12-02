@@ -185,6 +185,7 @@ spec:
       - c
     mesh: 192.168.1.70
     driver: bridge
+    mtu: 1500
     lan: 192.168.1.0/24
     lan_gateway: 192.168.1.1
   nodes:

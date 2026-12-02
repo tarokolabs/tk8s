@@ -788,3 +788,14 @@ def test_macvlan_network_carries_the_mtu(
     ctx, _ = multi_ctx
     net = {hf.name: hf for hf in units.per_host(ctx)}["a"].files[UNIT_DIR / "demo.network"]
     assert "Gateway=192.168.1.1\nOptions=mtu=1500\n" in net
+
+
+def test_bridge_network_carries_the_mtu_too(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    """netavark gives a bridge network the host NIC's MTU as well, and the router on that bridge
+    has to match it the same way (#124)."""
+    ctx, _ = bridge_ctx
+    b = {hf.name: hf for hf in units.per_host(ctx)}["b"].files
+    assert "Gateway=172.25.0.254\nOptions=mtu=1500\n" in b[UNIT_DIR / "demo.network"]
+    assert '        mtu "1500"\n' in b[ctx.state_dir / "router-2" / "tkctl.boot"]
