@@ -255,6 +255,7 @@ spec:
     nodes: 172.22.16.0/24
     router: 172.22.16.253    # the router's address, default .253
     ha: proxy                # proxy only for now
+    mtu: 9000                # the nodes' and the router's MTU, default: the host's default-route NIC's
 ```
 
 With multiple hosts there is a `hosts` section and `network` gives the reserved range instead (`nodes` and `router` are derived from the hosts' LAN by tkctl and cannot be written):

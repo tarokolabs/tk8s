@@ -62,6 +62,7 @@ class UserNetwork(Strict):
     range: str | None = Field(default=None, pattern=RANGE)  # multi-host: A-B on the hosts' LAN
     router_hosts: list[str] | None = None  # multi-host: where the router container(s) run
     driver: Driver | None = None  # multi-host: how the containers sit on the LAN
+    mtu: int | None = Field(default=None, ge=1280, le=16000)  # default: the host NIC's
 
 
 class UserSpec(Strict):
@@ -148,6 +149,9 @@ class Network(Strict):
     # driver bridge: the hosts' LAN (nodes/gateway/router above are then host 1's subnet)
     lan: IPv4Network | None = None
     lan_gateway: IPv4Address | None = None
+    # the nodes' and the routers' MTU, the host NIC's when created (netavark's own default);
+    # None on a cluster created before #124: its network and routers keep what they had
+    mtu: int | None = Field(default=None, ge=1280, le=16000)
 
     @model_validator(mode="after")
     def _vip_follows_ha(self) -> Network:

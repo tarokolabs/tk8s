@@ -34,6 +34,7 @@ spec:
     driver: bridge
     lan: 192.168.1.0/24
     lan_gateway: 192.168.1.1
+    mtu: 1500
   nodes:
     - role: control-plane
       name: bridge-control-plane-1
@@ -124,6 +125,7 @@ spec:
     driver: bridge
     lan: 192.168.1.0/24
     lan_gateway: 192.168.1.1
+    mtu: 1500
   nodes:
     - role: control-plane
       name: bridge-control-plane-1
@@ -214,6 +216,7 @@ spec:
     driver: bridge
     lan: 192.168.1.0/24
     lan_gateway: 192.168.1.1
+    mtu: 1500
   nodes:
     - role: control-plane
       name: bridge-control-plane-1
@@ -286,6 +289,7 @@ NetworkName=bridge
 Driver=bridge
 Subnet=172.24.0.0/24
 Gateway=172.24.0.254
+Options=mtu=1500
 DNS=1.1.1.1
 DNS=1.0.0.1
 DNS=8.8.8.8
@@ -295,6 +299,7 @@ DNS=8.8.4.4
 interfaces {
     ethernet eth0 {
         address "172.24.0.253/24"
+        mtu "1500"
     }
     loopback lo {
     }
@@ -687,6 +692,7 @@ NetworkName=bridge
 Driver=bridge
 Subnet=172.25.0.0/24
 Gateway=172.25.0.254
+Options=mtu=1500
 DNS=1.1.1.1
 DNS=1.0.0.1
 DNS=8.8.8.8
@@ -696,6 +702,7 @@ DNS=8.8.4.4
 interfaces {
     ethernet eth0 {
         address "172.25.0.253/24"
+        mtu "1500"
     }
     loopback lo {
     }
@@ -1087,6 +1094,7 @@ NetworkName=bridge
 Driver=bridge
 Subnet=172.26.0.0/24
 Gateway=172.26.0.254
+Options=mtu=1500
 DNS=1.1.1.1
 DNS=1.0.0.1
 DNS=8.8.8.8
@@ -1096,6 +1104,7 @@ DNS=8.8.4.4
 interfaces {
     ethernet eth0 {
         address "172.26.0.253/24"
+        mtu "1500"
     }
     loopback lo {
     }
