@@ -1001,3 +1001,35 @@ def test_driver_flag_needs_hosts_and_reaches_the_plan(
     assert rc != 0 and "invalid choice" in out
     rc, out = run(capsys, "--help")
     assert "--driver macvlan|bridge" in out
+
+
+def test_cilium_set_flag_lands_in_cluster_yaml_and_overrides_the_file(
+    capsys: pytest.CaptureFixture[str], data_dir: Path
+) -> None:
+    f = data_dir / "c.yaml"
+    f.write_text(
+        "metadata: {name: fromfile}\nspec:\n  cilium_values: {debug.enabled: true, "
+        "operator.replicas: 1}\n  nodes: [{role: control-plane}]\n"
+    )
+    rc, out = run(
+        capsys, "create", "cluster", "-f", str(f), "--cilium-set", "debug.enabled=false",
+        "--cilium-set", "x.y=1.20", "--dry-run",
+    )  # fmt: skip
+    assert rc == 0, out
+    assert (
+        "  cilium_values:\n    debug.enabled: false\n    operator.replicas: 1\n    x.y: '1.20'\n"
+        in out
+    )
+    rc, out = run(capsys, "create", "cluster", "-f", str(f), "--dry-run")
+    assert rc == 0 and "    debug.enabled: true\n    operator.replicas: 1\n" in out
+
+
+def test_cilium_set_without_a_file_and_its_usage_errors(capsys: pytest.CaptureFixture[str]) -> None:
+    rc, out = run(capsys, "create", "cluster", "--cilium-set", "debug.enabled=true", "--dry-run")
+    assert rc == 0 and "  cilium_values:\n    debug.enabled: true\n" in out
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 0 and "cilium_values" not in out
+    rc, out = run(capsys, "create", "cluster", "--cilium-set", "novalue", "--dry-run")
+    assert rc == 1 and "--cilium-set wants KEY=VALUE, got 'novalue'" in out
+    rc, out = run(capsys, "create", "cluster", "--cilium-set", "routingMode=tunnel", "--dry-run")
+    assert rc == 1 and "spec.cilium_values: tkctl manages routingMode" in out

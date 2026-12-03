@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from . import model
+from .create import cilium_values
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 K8S_RE = re.compile(r"^1\.[0-9]+\.[0-9]+$")
@@ -117,6 +118,7 @@ def add_create_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--k8s")
     p.add_argument("--gvisor", action="store_true")
     p.add_argument("--datapath", choices=["auto", "netkit", "veth"])
+    p.add_argument("--cilium-set", action="append", dest="cilium_set", default=[])
     p.add_argument("--ha", choices=["proxy", "bgp"])
     p.add_argument("--routers", type=int, choices=[1, 2], default=1)
     p.add_argument("--hosts")
@@ -130,6 +132,14 @@ def add_create_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--phase")
     p.add_argument("--skip-phases", default="")
     p.add_argument("--list-phases", action="store_true")
+
+
+def cilium_values_flag(a: argparse.Namespace) -> model.CiliumValues | None:
+    """--cilium-set KEY=VALUE, repeated; none given is None (no field in cluster.yaml)."""
+    try:
+        return cilium_values.from_cli(a.cilium_set) or None
+    except ValueError as err:
+        raise UsageError(f"--cilium-set {err}") from err
 
 
 def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
@@ -180,6 +190,7 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
         network=network,
         nodes=groups,
         hosts=hosts,
+        cilium_values=cilium_values_flag(a),
     )
     name = validate_name(a.name or "tk8s")
     return model.UserCluster(metadata=model.Metadata(name=name), spec=spec)
@@ -203,4 +214,7 @@ def user_cluster_from_file(a: argparse.Namespace, topo_flags: bool) -> model.Use
         spec = spec.model_copy(update={"kubernetes": a.k8s})
     if a.gvisor:
         spec = spec.model_copy(update={"gvisor": True, "datapath": "veth"})
+    if flag := cilium_values_flag(a):
+        # layered over the file's: a flag's key wins, the file's other keys stay
+        spec = spec.model_copy(update={"cilium_values": {**(spec.cilium_values or {}), **flag}})
     return u.model_copy(update={"spec": spec})
