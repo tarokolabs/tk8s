@@ -161,6 +161,17 @@ route add 172.22.0.0 mask 255.255.255.0 <主機 IP>  # Windows
 
 多主機叢集的節點與 LoadBalancer IP 本來就在 LAN 上，區網內任何機器直接連得到，不用加路由；ClusterIP 只有操作台連得到（它的 routes unit 經 `tk8s-<名稱>` 這個 shim 介面把路由指進叢集）。`--driver bridge` 的叢集只有 LoadBalancer IP 在 LAN 上（由主機回答 ARP），節點位址與 ClusterIP 只有主機連得到。
 
+### Ingress 與 Hubble UI
+
+每個叢集都跑著 Cilium 的 Ingress controller，用的是服務 Gateway API 的同一套 Envoy：不寫 `ingressClassName` 的 `Ingress` 由 IngressClass `cilium`（預設）服務，所有 Ingress 共用一個 LoadBalancer 位址，就是 `kube-system/cilium-ingress` 的（`tkctl describe cluster` 的 `ingress` 行；單主機通常是池的第一個 `.201`，建叢集時就拿走）。Hubble 的 relay 與 UI 也在，只開 ClusterIP：
+
+```bash
+cilium hubble ui                      # 把 UI port-forward 到 http://localhost:12000 並開瀏覽器（--open-browser=false 只轉不開）
+kubectl -n kube-system port-forward svc/hubble-ui 12000:80   # 沒有 cilium CLI 時一樣的事
+```
+
+`tkctl verify cluster` 兩個都檢查（`[ingress]`、`[hubble]`）。這版之前建的叢集兩者都沒有，重建才有。
+
 ### 多主機
 
 `--hosts` 把節點容器與 router 分散到同一個 L2 的多台主機上，目的是沒有任何一台主機是單點。跑 `tkctl` 的機器是操作台，`cluster.yaml` 與 kubeconfig 在它上面；對其他主機的每一道指令都走 ssh，`-v` 印出來的是 `$ ssh tux@192.168.1.231 'sudo -n podman …'`，一樣可以手動重現。叢集跑起來後不依賴操作台：每台主機的 unit 重開機自己起來。
@@ -186,7 +197,7 @@ VMware 的 port group 預設拒絕 MAC address changes 與 Forged transmits，Hy
 | 公有雲（連交換器沒分配的 IP 都擋） | 兩種都不行，preflight 會說；改用每台一個單主機叢集 |
 
 - 節點留在各主機自己的 podman bridge 後面，每台主機一個網段：主機 k（`--hosts` 的第 k 個）是 `172.(23+k).N.0/24`（主機 1 是 `172.24.N.0/24`，最多 8 台），bridge `.254` 是節點的預設閘道，router `.253`，節點自 `.1` 起。主機之間靜態路由互通，節點流量不 NAT（tkctl 在每台主機放一張自己的 nftables table `tk8s-<名稱>`，在 netavark 的 masquerade 之前替叢集內的目的位址綁一個不改位址的 NAT；節點連外還是從主機位址出去）。這裡主機就是 ToR；單主機與 macvlan 由 router 扮演的閘道角色，在 bridge 模式由主機承擔。
-- `--ip-range` 只放 LAN 位址給 LoadBalancer 與 Cluster Mesh 用：恰好 6 個，第 1 個給 clustermesh-apiserver、後 5 個是 LoadBalancer 池。每台有節點的主機替這 6 個位址回 ARP（逐一的 proxy ARP 項目，不開介面層級的 `proxy_arp`），把它們路由進自己的節點；Cilium 對送到任何節點的 LoadBalancer 流量都處理，所以 LAN 上任何機器不加路由就連得到。多台主機都回答，客戶端快取其中一台，那台掛了等 ARP 快取逾時換另一台（lab 實測：客戶端的 ARP 指著被停掉的主機時，LoadBalancer 中斷約 46 秒後自己切到活著的主機，主機回來後 60 秒內節點全部 Ready）；主機活著但節點壞了它仍會回答、既有連線切主機會斷，這是 bridge 模式的 HA 程度。`externalTrafficPolicy: Local` 的 Service 在這裡會退化（打到沒有 endpoint 的主機就被丟），Gateway API 不受影響。
+- `--ip-range` 只放 LAN 位址給 LoadBalancer 與 Cluster Mesh 用：恰好 6 個，第 1 個給 clustermesh-apiserver、後 5 個是 LoadBalancer 池（建叢集時 Ingress 的共用入口先拿走 1 個）。每台有節點的主機替這 6 個位址回 ARP（逐一的 proxy ARP 項目，不開介面層級的 `proxy_arp`），把它們路由進自己的節點；Cilium 對送到任何節點的 LoadBalancer 流量都處理，所以 LAN 上任何機器不加路由就連得到。多台主機都回答，客戶端快取其中一台，那台掛了等 ARP 快取逾時換另一台（lab 實測：客戶端的 ARP 指著被停掉的主機時，LoadBalancer 中斷約 46 秒後自己切到活著的主機，主機回來後 60 秒內節點全部 Ready）；主機活著但節點壞了它仍會回答、既有連線切主機會斷，這是 bridge 模式的 HA 程度。`externalTrafficPolicy: Local` 的 Service 在這裡會退化（打到沒有 endpoint 的主機就被丟），Gateway API 與 Ingress 不受影響（Envoy 在每個節點都有）。
 - 每台主機一個 router（`<名稱>-router-k`，haproxy）當自己節點的 apiserver 入口：主機掛掉只影響它自己的節點。操作台的 kubeconfig 指向操作台所在主機的 router（操作台不是節點主機時指主機 1 的）；`describe` 的 `Router:` 段列出每台的位址，apiserver 憑證涵蓋全部。
 - 每台主機兩個路由 unit：`<名稱>-underlay.service` 在容器之前跑（到其他主機網段的路由、proxy ARP、nftables table——NAT 的綁定在連線第一個封包就決定，所以 table 得先在），`<名稱>-routes.service` 在節點之後跑（每個節點的 pod /24、pod 與 service 網段、LoadBalancer 位址經本地節點）。沒有節點的主機（放置空著或 `delete node` 刪空）仍有網段、router 與路由，但不回 ARP，LB 流量交給第一台有節點的主機。
 - preflight 多查：每台有 `nft`（套件 `nftables`）、沒有既有路由蓋到主機網段（Docker 預設的位址池也在 172.17–31）、`rp_filter` 是 1 時提醒、forward chain 有 policy drop（firewalld、Docker）時提醒要放行哪些網段；主機 1 替池的第一個位址回 ARP、主機 2 ping 它，LAN 不承載未分配的位址（公有雲）就拒絕。主機用 systemd-networkd 時，tkctl 多寫一個自己的 `/etc/systemd/networkd.conf.d/90-tk8s.conf`（`ManageForeignRoutes=no`）並在第一次寫入時重啟 networkd：networkd 預設會在重新設定介面時（`networkctl reload`、`netplan apply`）刪掉不是它設的路由，而 bridge 模式的主機路由就在 LAN 介面上（lab 實測被刷掉過一次，叢集的 etcd 立刻失去多數）。
@@ -209,7 +220,7 @@ tkctl disconnect cluster a b        # 斷開一對；delete cluster 會自己先
 - `connect` 做完會從兩邊探測對面：節點之間 ping，pod 之間以 HTTP 打對面 coredns 的 readiness（pod 沒有 NET_RAW，不能 ping）；探測失敗會印 `FAIL` 並以結束碼 1 收場，但 mesh 已經接上（問題在網路，`disconnect` 可以還原）。
 - global service 是 Cilium 原生的，tkctl 不包也不代標：兩邊同 namespace 同 name 的 Service 都加 `service.cilium.io/global: "true"`（一邊沒有 pod 也可以，流量就全去另一邊）；`service.cilium.io/shared: "false"` 讓這邊的 backend 不分享出去；`service.cilium.io/affinity: local|remote|none` 調偏好。`externalTrafficPolicy: Local` 的 Service 從 LoadBalancer 位址或 NodePort 進來只打本節點的 backend，對面永遠不算；叢集內用 ClusterIP 不受影響。
 - DNS：每個叢集的 cluster domain 是 `<名稱>.k8s`，pod 用短名（`echo`、`echo.default`、`echo.default.svc`）兩邊都通；寫死完整 FQDN 的 workload 搬叢集要改最後一段。
-- 對外入口：HTTP/HTTPS/gRPC 走 Gateway API（一個叢集一個入口位址，換叢集時外面只改一個位址，HTTPRoute 的權重就是逐步切流量的工具）；非 HTTP 走 LoadBalancer Service；前面已有外部負載平衡器時讓它只做 L4，L7 交給叢集裡的 Gateway。Cilium 的 Gateway controller 在 cilium-operator 重啟後可能不回來（上游 cilium/cilium#48083，`verify` 的 `cilium-operator` 檢查會指出），復原是 `kubectl -n kube-system rollout restart deploy/cilium-operator`。
+- 對外入口：HTTP/HTTPS/gRPC 走 Gateway API 或 Ingress（共用的 cilium-ingress 位址；一個叢集一個入口位址，換叢集時外面只改一個位址，HTTPRoute 的權重就是逐步切流量的工具）；非 HTTP 走 LoadBalancer Service；前面已有外部負載平衡器時讓它只做 L4，L7 交給叢集裡的 Gateway。Cilium 的 Gateway controller 在 cilium-operator 重啟後可能不回來（上游 cilium/cilium#48083，`verify` 的 `cilium-operator` 檢查會指出），復原是 `kubectl -n kube-system rollout restart deploy/cilium-operator`。
 - 單主機之間（同一台主機的兩個叢集）也能接，e2e 就是這樣測的。主機若裝了 Docker，它把 `FORWARD` 預設 DROP，兩個 bridge 之間的 pod 流量會被擋，`connect` 的探測會指出，`sudo iptables -I DOCKER-USER -j ACCEPT` 放行。
 - tk8s 不提供外部 LB 或 DNS；lab 裡退掉舊叢集時客戶端要自己改用新叢集的位址。
 
