@@ -184,7 +184,7 @@ spec:
     operator.replicas: 1                # 整數與 true/false 保留型別（--set）
 ```
 
-規則：值是字串、整數或 `true`／`false`（像版本號的 `"1.20"` 要加引號，YAML 會把它讀成 1.2）；`--cilium-set` 對 `true`／`false` 與一般整數一樣轉型，其餘留字串（在檔案裡 YAML 還會把 `yes`／`on`、`010`、`0x10` 讀成 bool 或整數；要當文字的加引號）。tkctl 自己的設定不能蓋（`routingMode`、`kubeProxyReplacement`、`ipam.*`、`cluster.*`、`clustermesh.*`、`l2announcements.*`、`gatewayAPI.*`、`ingressController.*`、Hubble relay／UI 的開關等）：`create` 會指名拒絕，因為叢集、`verify` 與 Cluster Mesh 都靠它們。chart 不會拒絕它不認得的 key，拼錯只是默默沒效果：用 `kubectl -n kube-system get cm cilium-config -o yaml` 確認。會讓 chart 多 render 出 image 的值（例如 `spire.enabled`）第一次 `create` 要有網路，image 才拉得到；`tkctl pull images` 沒有叢集，只列 tkctl 自己的。要改既有叢集的值得重建（帶著不同的值 resume 會被拒絕），`verify` 驗的是 tkctl 的設定，不是你的。
+規則：值是字串、整數或 `true`／`false`（像版本號的 `"1.20"` 要加引號，YAML 會把它讀成 1.2）；`--cilium-set` 對 `true`／`false` 與一般整數一樣轉型，其餘留字串（在檔案裡 YAML 還會把 `yes`／`on`、`010`、`0x10` 讀成 bool 或整數；要當文字的加引號）。tkctl 自己的設定不能蓋（`routingMode`、`kubeProxyReplacement`、`ipam.*`、`cluster.*`、`clustermesh.*`、`l2announcements.*`、`gatewayAPI.*`、`ingressController.*`、Hubble relay／UI 的開關等）：`create` 會指名拒絕，因為叢集、`verify` 與 Cluster Mesh 都靠它們。chart 不會拒絕它不認得的 key，拼錯只是默默沒效果：用 `kubectl -n kube-system get cm cilium-config -o yaml` 確認。會讓 chart 多 render 出 image 的值（例如 `nodeinit.enabled`）第一次 `create` 要有網路，image 才拉得到；`tkctl pull images` 沒有叢集，只列 tkctl 自己的。要改既有叢集的值得重建（帶著不同的值 resume 會被拒絕），`verify` 驗的是 tkctl 的設定，不是你的。
 
 ### 多主機
 
