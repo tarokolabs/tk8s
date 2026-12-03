@@ -22,8 +22,10 @@ def test_render_phase_writes_into_the_state_dir_mode_600(ctx: Context, host: Fak
 
 import pytest  # noqa: E402
 
-from tests.fixtures import ha_user, resolved  # noqa: E402
+from tests.fixtures import ha_user, make_ctx, resolved  # noqa: E402
+from tk8s import model  # noqa: E402
 from tk8s.host import Result  # noqa: E402
+from tk8s.paths import Paths  # noqa: E402
 from tk8s.phases import PhaseFailed  # noqa: E402
 
 KEY = "0123456789abcdef" * 4
@@ -257,7 +259,13 @@ def test_join_done_when_every_joining_node_is_in_the_cluster(ctx: Context, host:
     assert not kubeadm.join_done(ctx)
     for n in ctx.require_cluster().spec.nodes[1:]:
         host.responses[("kubectl", "get", "node", n.name)] = Result(0, "x Ready", "")
+    # the taint query, in front of ha_ctx's general "not found" prefix
+    taint_query = ("kubectl", "get", "node", "demo-control-plane-1", "-o")
+    host.responses = {taint_query: Result(0, "", ""), **host.responses}
     assert kubeadm.join_done(ctx)  # demo-control-plane-3 (join: false) is not required
+    # a control plane still carrying the taint keeps the phase open
+    host.responses[taint_query] = Result(0, "node-role.kubernetes.io/control-plane", "")
+    assert not kubeadm.join_done(ctx)
 
 
 def test_render_also_places_the_audit_policy_the_apiserver_mounts(
@@ -478,3 +486,29 @@ def test_bridge_cert_sans_cover_every_router(
     text = kubeadm.render_init(ctx)
     for ip in ("172.24.0.253", "172.25.0.253", "172.26.0.253", "172.24.0.1", "172.26.0.1"):
         assert f"    - {ip}\n" in text
+
+
+def test_join_untaints_a_lone_control_plane_even_with_nothing_to_join(
+    paths: Paths, host: FakeHost
+) -> None:
+    """--workers 0: nothing joins, but the taint still has to go, or hubble-relay and hubble-ui
+    (and anything the course schedules) never land, and cni/install waits for them in vain."""
+    user = model.UserCluster(
+        metadata=model.Metadata(name="demo"),
+        spec=model.UserSpec(nodes=[model.NodeGroup(role="control-plane")]),
+    )
+    ctx = make_ctx(host, paths.data_dir, user=user)
+    taint_query = (
+        "kubectl", "get", "node", "demo-control-plane-1", "-o", "jsonpath={.spec.taints[*].key}",
+    )  # fmt: skip
+    host.responses[taint_query] = Result(0, "node-role.kubernetes.io/control-plane", "")
+    assert not kubeadm.join_done(ctx)
+    kubeadm.join_run(ctx)
+    assert not any(c.argv[:2] == ["podman", "exec"] for c in host.calls)  # no token, no join
+    taints = [c.argv for c in host.calls if c.argv[:3] == ["kubectl", "taint", "node"]]
+    assert taints == [
+        ["kubectl", "taint", "node", "demo-control-plane-1",
+         "node-role.kubernetes.io/control-plane:NoSchedule-"]
+    ]  # fmt: skip
+    host.responses[taint_query] = Result(0, "", "")
+    assert kubeadm.join_done(ctx)

@@ -268,10 +268,21 @@ def join_node(ctx: Context, node: model.Node, join: str, key: str) -> None:
     ctx.say(f"  {node.name} joined ({node.role})")
 
 
+CP_TAINT = "node-role.kubernetes.io/control-plane"
+
+
 def untaint_control_planes(ctx: Context) -> None:
     """Control planes schedule workloads too (a teaching cluster is small)."""
     for n in ctx.require_cluster().control_planes:
-        kubectl(ctx, "taint", "node", n.name, "node-role.kubernetes.io/control-plane:NoSchedule-")
+        kubectl(ctx, "taint", "node", n.name, f"{CP_TAINT}:NoSchedule-")
+
+
+def control_planes_untainted(ctx: Context) -> bool:
+    for n in ctx.require_cluster().control_planes:
+        r = kubectl(ctx, "get", "node", n.name, "-o", "jsonpath={.spec.taints[*].key}")
+        if r.returncode != 0 or CP_TAINT in r.stdout.split():
+            return False
+    return True
 
 
 def _joining(ctx: Context) -> list[model.Node]:
@@ -279,13 +290,16 @@ def _joining(ctx: Context) -> list[model.Node]:
 
 
 def join_done(ctx: Context) -> bool:
-    return all(joined(ctx, n.name) for n in _joining(ctx))
+    # the untaint is this phase's too: with --workers 0 nothing joins, and without it hubble-relay,
+    # hubble-ui and the course's own workloads never schedule (cni/install waits for the first two)
+    return all(joined(ctx, n.name) for n in _joining(ctx)) and control_planes_untainted(ctx)
 
 
 def join_run(ctx: Context) -> None:
     c = ctx.require_cluster()
-    join = join_command(ctx)
-    needs_key = any(n.role == "control-plane" for n in _joining(ctx))
+    pending = [n for n in _joining(ctx) if not joined(ctx, n.name)]
+    join = join_command(ctx) if pending else ""
+    needs_key = any(n.role == "control-plane" for n in pending)
     key = certificate_key(ctx) if needs_key else ""
     for n in c.spec.nodes[1:]:
         if not n.join:
@@ -293,7 +307,7 @@ def join_run(ctx: Context) -> None:
                 f"  {n.name} left unjoined (join: false); join later with: "
                 f"tkctl join node {c.name} {n.name}"
             )
-        elif joined(ctx, n.name):
+        elif n not in pending:
             ctx.say(f"  {n.name} already joined")
         else:
             join_node(ctx, n, join, key)
