@@ -68,7 +68,8 @@ def test_cilium_install_argv_carries_every_setting(ctx: Context) -> None:
         "--set ingressController.enabled=true --set ingressController.default=true "
         "--set ingressController.loadbalancerMode=shared "
         "--set ingressController.service.externalTrafficPolicy=Local "
-        "--set hubble.relay.enabled=true --set hubble.ui.enabled=true",
+        "--set hubble.relay.enabled=true --set hubble.ui.enabled=true "
+        "--set hubble.peerService.clusterDomain=demo.k8s",
     ):
         assert s in joined, s
 
@@ -293,6 +294,7 @@ def test_bridge_cilium_skips_unreachable_direct_routes_and_announces_nothing(
     assert "directRoutingSkipUnreachable=true" in argv
     assert "l2announcements.enabled=false" in argv and "l2announcements.enabled=true" not in argv
     assert "ingressController.loadbalancerMode=shared" in argv and "hubble.ui.enabled=true" in argv
+    assert "hubble.peerService.clusterDomain=demo.k8s" in argv
     assert "autoDirectNodeRoutes=true" in argv
     docs = list(yaml.safe_load_all(cni.lb_pool_manifest(ctx)))
     assert [d["kind"] for d in docs] == ["CiliumLoadBalancerIPPool", "CiliumLoadBalancerIPPool"]

@@ -66,6 +66,10 @@ def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[s
         # Hubble: the agents already collect flows; relay and UI make them visible
         "hubble.relay.enabled=true",
         "hubble.ui.enabled=true",
+        # the relay finds the agents through hubble-peer.kube-system.svc.<cluster domain>; the
+        # chart assumes cluster.local, tk8s clusters are <name>.k8s (seen on the lab: relay never
+        # ready, "name resolver error: produced zero addresses")
+        f"hubble.peerService.clusterDomain={c.domain}",
     ]
     argv = ["cilium", action, "--version", v.cilium, "--chart-directory", str(chart)]
     for s in settings:
