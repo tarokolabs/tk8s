@@ -3,6 +3,7 @@
 This is the only module that reads or writes YAML. Everything else works on these objects.
 """
 
+import re
 from datetime import datetime
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
@@ -21,6 +22,24 @@ CLUSTER_NAME = r"^[a-z][a-z0-9-]{0,15}$"
 MEMORY = r"^[0-9]+[gm]$"
 HOST_NAME = r"^[a-z][a-z0-9-]{0,31}$"
 RANGE = r"^[0-9.]+(-[0-9.]+)?(, *[0-9.]+(-[0-9.]+)?)*$"  # A-B or A [,C-D...]; B may be a last octet
+# a Helm value path for the user's own Cilium settings: dotted names only, no [index] and no
+# escaped dots (annotation keys with dots cannot be written; a known limit)
+CILIUM_KEY = r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$"
+# the values keep the type YAML gave them: bool and int go to Helm as --set, str as --set-string.
+# No float: 1.20 would come out as 1.2, so a version-like value has to be quoted
+CiliumValues = dict[str, str | int | bool]
+
+
+def check_cilium_values(v: CiliumValues | None) -> CiliumValues | None:
+    """Every key a dotted Helm path; an empty mapping is the same as none."""
+    if not v:
+        return None
+    bad = [k for k in v if not re.fullmatch(CILIUM_KEY, k)]
+    if bad:
+        raise ValueError(
+            f"cilium_values key {bad[0]!r} is not a dotted Helm path like hubble.metrics.enabled"
+        )
+    return v
 
 
 class Strict(BaseModel):
@@ -73,6 +92,12 @@ class UserSpec(Strict):
     network: UserNetwork | None = None
     nodes: list[NodeGroup]
     hosts: list[UserHost] | None = None  # present: a multi-host cluster
+    cilium_values: CiliumValues | None = None  # extra Cilium Helm values, tkctl's own protected
+
+    @field_validator("cilium_values")
+    @classmethod
+    def _cilium_values(cls, v: CiliumValues | None) -> CiliumValues | None:
+        return check_cilium_values(v)
 
 
 class Metadata(Strict):
@@ -183,6 +208,12 @@ class Spec(Strict):
     network: Network
     nodes: list[Node] = Field(min_length=1)
     hosts: list[Host] | None = None  # present: a multi-host cluster
+    cilium_values: CiliumValues | None = None  # the user's own Cilium Helm values, as written
+
+    @field_validator("cilium_values")
+    @classmethod
+    def _cilium_values(cls, v: CiliumValues | None) -> CiliumValues | None:
+        return check_cilium_values(v)
 
     @model_validator(mode="after")
     def _hosts_consistent(self) -> Spec:

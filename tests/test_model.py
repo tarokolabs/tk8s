@@ -313,3 +313,46 @@ def test_host_subnets_are_only_recorded_with_driver_bridge() -> None:
                 "      iface: ens18\n", "      iface: ens18\n      router: 192.168.1.64\n", 1
             )
         )
+
+
+CILIUM_VALUES = GOOD.replace(
+    "  gvisor: false\n",
+    "  gvisor: false\n"
+    "  cilium_values:\n"
+    "    debug.enabled: true\n"
+    '    hubble.metrics.enabled: "{dns,drop}"\n'
+    "    operator.replicas: 1\n",
+)
+
+
+def test_cilium_values_keep_their_yaml_types() -> None:
+    v = model.load_text(CILIUM_VALUES).spec.cilium_values
+    assert v == {
+        "debug.enabled": True,
+        "hubble.metrics.enabled": "{dns,drop}",
+        "operator.replicas": 1,
+    }
+    assert isinstance(v["debug.enabled"], bool) and isinstance(v["operator.replicas"], int)
+    u = model.load_user_text(
+        "apiVersion: taroko.io/v1alpha1\nkind: Cluster\nmetadata: {name: demo}\n"
+        "spec:\n  cilium_values: {debug.enabled: false, x.y: '1.20'}\n"
+        "  nodes: [{role: control-plane}]\n"
+    )
+    assert u.spec.cilium_values == {"debug.enabled": False, "x.y": "1.20"}
+
+
+def test_cilium_values_reject_floats_and_odd_keys() -> None:
+    with pytest.raises(model.ClusterFileError, match=r"cilium_values\.image\.tag"):
+        model.load_text(CILIUM_VALUES.replace("operator.replicas: 1", "image.tag: 1.20"))
+    with pytest.raises(model.ClusterFileError, match=r"a\[0\]\.b"):
+        model.load_text(CILIUM_VALUES.replace("operator.replicas: 1", '"a[0].b": 1'))
+
+
+def test_cilium_values_empty_is_none_and_absent_from_the_dump() -> None:
+    c = model.load_text(GOOD.replace("  gvisor: false\n", "  gvisor: false\n  cilium_values: {}\n"))
+    assert c.spec.cilium_values is None
+    assert "cilium_values" not in model.dumps(c)
+    assert "cilium_values" not in model.dumps(model.load_text(GOOD))
+    assert "cilium_values:\n    debug.enabled: true\n" in model.dumps(
+        model.load_text(CILIUM_VALUES)
+    )
