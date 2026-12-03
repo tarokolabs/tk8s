@@ -724,3 +724,53 @@ def test_resolve_multi_host_takes_the_smallest_nic_mtu() -> None:
     assert resolved(multi_user(), lans=lans, operator="op").spec.network.mtu == 1500
     jumbo = {n: dataclasses.replace(f, mtu=9000) for n, f in MULTI_LANS.items()}
     assert resolved(multi_user(), lans=jumbo, operator="op").spec.network.mtu == 9000
+
+
+def with_cilium_values(values: dict[str, str | int | bool] | None) -> model.UserCluster:
+    spec = DEMO_USER.spec.model_copy(update={"cilium_values": values})
+    return DEMO_USER.model_copy(update={"spec": spec})
+
+
+def test_protected_cilium_values_are_refused_naming_every_key() -> None:
+    u = with_cilium_values({"routingMode": "tunnel", "cluster.id": 9, "debug.enabled": True})
+    with pytest.raises(
+        PlanError,
+        match=r"spec\.cilium_values: tkctl manages cluster\.id, routingMode; these keys cannot be "
+        r"overridden \(they hold the cluster, verify and Cluster Mesh together\)",
+    ):
+        validate(u)
+
+
+def test_cilium_values_land_in_the_spec_and_a_resume_refuses_a_change() -> None:
+    c = res(with_cilium_values({"debug.enabled": True}))
+    assert c.spec.cilium_values == {"debug.enabled": True}
+    assert res(with_cilium_values({"debug.enabled": True}), existing=c).spec.cilium_values == {
+        "debug.enabled": True
+    }
+    refused = (
+        r"cluster demo was created with cilium_values debug\.enabled: true, the definition now "
+        r"says none; rerun with the same -f/--cilium-set, or delete it first: "
+        r"tkctl delete cluster demo"
+    )
+    with pytest.raises(PlanError, match=refused):
+        res(with_cilium_values(None), existing=c)
+    plain = res(DEMO_USER)
+    assert plain.spec.cilium_values is None
+    with pytest.raises(
+        PlanError, match=r"created with cilium_values none, the definition now says"
+    ):
+        res(with_cilium_values({"debug.enabled": True}), existing=plain)
+    # True == 1 in Python; Helm got true, so 1 is a change
+    with pytest.raises(PlanError, match=r"says debug\.enabled: 1;"):
+        res(with_cilium_values({"debug.enabled": 1}), existing=c)
+
+
+def test_multi_host_resume_refuses_changed_cilium_values() -> None:
+    u = multi_user()
+    u = u.model_copy(update={"spec": u.spec.model_copy(update={"cilium_values": {"a": 1}})})
+    c = resolved(u, lans=MULTI_LANS, operator="op")
+    assert c.spec.cilium_values == {"a": 1}
+    with pytest.raises(
+        PlanError, match=r"created with cilium_values a: 1, the definition now says"
+    ):
+        resolved(multi_user(), lans=MULTI_LANS, operator="op", existing=c)

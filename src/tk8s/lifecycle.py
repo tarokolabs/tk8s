@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import hosts, kubeconfig, model
-from .create import PHASES, units
+from .create import PHASES, cilium_values, units
 from .create.kubeadm import kubectl
 from .describe_mesh import describe_mesh
 from .describe_router import describe_router
@@ -149,6 +149,10 @@ def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
         f"Kubernetes:  {s.kubernetes}   cni: {s.cni}   "
         f"datapath: {s.datapath_resolved or s.datapath}   gvisor: {str(s.gvisor).lower()}"
     )
+    if s.cilium_values:
+        ctx.say("Cilium values:")
+        for k in sorted(s.cilium_values):
+            ctx.say(f"  {k}: {cilium_values.render(s.cilium_values[k])}")
     vip = f"  vip {net.vip}" if net.vip is not None else ""
     ctx.say(
         f"Network:     nodes {net.nodes} (gateway {net.gateway})  pods {net.pods}  "

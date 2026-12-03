@@ -161,6 +161,10 @@ tkctl 渲染的是 `tkctl.boot`；VyOS 開機前的 `vyos-preconfig-bootup.scrip
 
 `verify` 的 `[ingress]` 用 Gateway 檢查建的 echo 後端套一份不寫 class 的 Ingress，等 status 出現共用位址後從主機 curl；`[hubble]` 等兩個 Deployment Available，再從任一 agent 的 `hubble status` 讀 `Current/Max Flows`（有千分位逗號）判斷 > 0。`describe` 的 Addons 段多 `ingress`（位址，或 `pending`／`not installed`）與 `hubble-ui` 兩行。
 
+## 自帶 Cilium 設定
+
+`spec.cilium_values`（`--cilium-set` 疊在上面，同 key 旗標勝）是使用者自己的 Helm 值，型別照 YAML 保留（str／int／bool，不收 float）。`create/cilium_values.py` 是唯一的邏輯所在：`set_args` 把它們排序後接在 `tkctl_settings` 之後（bool／int 走 `--set`、字串走 `--set-string` 保字面、`{a,b}` 原樣當 list，字串裡的 `\` 與 `,` 跳脫），`rejected` 用 `PROTECTED` 清單（結尾 `.` 是前綴、其餘精確，另外擋「祖先 key」如整個 `hubble`）在 plan 的 `validate` 擋掉 tkctl 自己的 key，`tests/test_cni.py` 釘住 `tkctl_settings` 的每個 key 都在清單裡。同一組 `--set` 也進 `images.py` 的 `cilium install --dry-run`，所以會多 image 的值在 create 的 images 階段就列出來（`tkctl pull images` 沒有叢集，帶不到）。resume 時 `cluster.yaml` 的值與定義檔不同會被 plan 拒絕：cni 階段只在沒做完時重跑，改值不是每個叢集都會套到。`describe` 在 `Kubernetes:` 行後列出它們（字串加引號，分得出 `"true"` 與 `true`）。cilium-cli 的 `--set` 整個透傳給 Helm（VM 實測，不先按逗號切）；chart 的 schema 沒有 `additionalProperties: false`，拼錯的 key 不會報錯。
+
 ## Cluster Mesh
 
 `tkctl connect cluster` 用的是 Cilium Cluster Mesh，叢集本身不多裝什麼，只有建叢集時就備好的三件事：

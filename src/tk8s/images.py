@@ -10,7 +10,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import model, podman
-from .create import router
+from .create import cilium_values, router
 from .datatree import data_dirs
 from .host import HostError
 from .model import node_image
@@ -245,6 +245,10 @@ def wanted(ctx: Context, k8s: str) -> list[str]:
             "hubble.relay.enabled=true",
             "--set",
             "hubble.ui.enabled=true",
+            # the cluster's own values, so a value that renders an extra image lists it here; the
+            # create images phase has the cluster, tkctl pull images has none (the README says
+            # the first create with such a value has to be online)
+            *cilium_values.set_args(ctx.cluster.spec.cilium_values if ctx.cluster else None),
             "--dry-run",
         ],
         env={"KUBECONFIG": "/nonexistent", "HOME": "/tmp"},
@@ -349,9 +353,14 @@ def ensure(ctx: Context, k8s: str, *, images: list[str] | None = None, cli: bool
             return
         if ctx.options.offline:
             listed = "\n".join(f"  {i}" for i in missing)
+            how = (
+                # pull images has no cluster, so it cannot fetch what the user's values add
+                "some may come from spec.cilium_values; run this create online once"
+                if ctx.cluster is not None and ctx.cluster.spec.cilium_values
+                else f"run tkctl pull images --k8s {k8s} online"
+            )
             raise ImagesError(
-                f"TK_OFFLINE=1: {len(missing)} images are missing from {where}; "
-                f"run tkctl pull images --k8s {k8s} online:\n{listed}"
+                f"TK_OFFLINE=1: {len(missing)} images are missing from {where}; {how}:\n{listed}"
             )
         for img in missing:
             _pull(ctx, k8s, img)

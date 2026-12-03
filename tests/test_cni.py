@@ -302,3 +302,27 @@ def test_bridge_cilium_skips_unreachable_direct_routes_and_announces_nothing(
     assert [d["kind"] for d in docs] == ["CiliumLoadBalancerIPPool", "CiliumLoadBalancerIPPool"]
     assert docs[0]["spec"]["blocks"] == [{"start": "192.168.1.71", "stop": "192.168.1.75"}]
     assert docs[1]["spec"]["blocks"] == [{"start": "192.168.1.70", "stop": "192.168.1.70"}]
+
+
+def test_every_tkctl_setting_is_protected(
+    ctx: Context, bridge_ctx: tuple[Context, dict[str, FakeHost]]
+) -> None:
+    from tk8s.create import cilium_values as cv
+
+    cases: list[tuple[Context, cni.Datapath]] = [(ctx, "netkit"), (bridge_ctx[0], "veth")]
+    for c, dp in cases:
+        keys = {s.split("=", 1)[0] for s in cni.tkctl_settings(c, dp)}
+        assert cv.rejected({k: "x" for k in keys}) == sorted(keys)
+
+
+def test_user_cilium_values_follow_tkctls_in_the_argv(ctx: Context) -> None:
+    c = ctx.require_cluster()
+    spec = c.spec.model_copy(
+        update={"cilium_values": {"debug.enabled": True, "podAnnotations.x": "true"}}
+    )
+    ctx.cluster = c.model_copy(update={"spec": spec})
+    argv = cni.cilium_install_argv(ctx, "install", "netkit")
+    assert argv[-4:] == ["--set", "debug.enabled=true", "--set-string", "podAnnotations.x=true"]
+    assert argv.index("hubble.peerService.clusterDomain=demo.k8s") < argv.index(
+        "debug.enabled=true"
+    )

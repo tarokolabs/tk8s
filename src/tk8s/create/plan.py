@@ -16,7 +16,7 @@ from ..host import Host
 from ..hosts import LanFacts
 from ..paths import Paths
 from ..phases import Context, Phase
-from . import nodefs
+from . import cilium_values, nodefs
 
 LB_POOL = 5  # LoadBalancer addresses: the tail of the pool (the single-host pool is 19)
 MESH_POOL = 1  # one address for the clustermesh-apiserver, just before the LoadBalancer tail
@@ -75,6 +75,12 @@ def validate(u: model.UserCluster) -> None:
             "(the apiserver LB has five backend slots)"
         )
     validate_hosts(u)
+    bad = cilium_values.rejected(s.cilium_values or {})
+    if bad:
+        raise PlanError(
+            f"spec.cilium_values: tkctl manages {', '.join(bad)}; these keys cannot be "
+            "overridden (they hold the cluster, verify and Cluster Mesh together)"
+        )
 
 
 def validate_hosts(u: model.UserCluster) -> None:
@@ -506,6 +512,17 @@ def resolve(
             "pass --allow-overlap to force"
         )
     s = u.spec
+    if existing is not None and not cilium_values.same(
+        existing.spec.cilium_values, s.cilium_values
+    ):
+        # the values went into cilium install already; a resume re-runs cni only when it did not
+        # finish, so a change here would be applied to some clusters and silently dropped on others
+        raise PlanError(
+            f"cluster {u.metadata.name} was created with cilium_values "
+            f"{cilium_values.render_all(existing.spec.cilium_values)}, the definition now says "
+            f"{cilium_values.render_all(s.cilium_values)}; rerun with the same -f/--cilium-set, "
+            f"or delete it first: tkctl delete cluster {u.metadata.name}"
+        )
     want_routers = (s.network.routers if s.network else None) or 1
     if existing is not None and want_routers != existing.spec.network.routers:
         # a resume re-renders the units but removes none: the old router's unit would stay next
@@ -624,6 +641,7 @@ def resolve(
         network=net,
         nodes=nodes,
         hosts=hosts,
+        cilium_values=s.cilium_values,
     )
     status = (
         existing.status
