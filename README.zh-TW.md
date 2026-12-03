@@ -163,7 +163,7 @@ route add 172.22.0.0 mask 255.255.255.0 <主機 IP>  # Windows
 
 ### Ingress 與 Hubble UI
 
-每個叢集都跑著 Cilium 的 Ingress controller，用的是服務 Gateway API 的同一套 Envoy：不寫 `ingressClassName` 的 `Ingress` 由 IngressClass `cilium`（預設）服務，所有 Ingress 共用一個 LoadBalancer 位址，就是 `kube-system/cilium-ingress` 的（`tkctl describe cluster` 的 `ingress` 行；單主機通常是池的第一個 `.201`，建叢集時就拿走）。Hubble 的 relay 與 UI 也在，只開 ClusterIP：
+每個叢集都跑著 Cilium 的 Ingress controller，用的是供 Gateway API 使用的同一套 Envoy：不寫 `ingressClassName` 的 `Ingress` 由 IngressClass `cilium`（預設）服務，所有 Ingress 共用一個 LoadBalancer 位址，就是 `kube-system/cilium-ingress` 的（`tkctl describe cluster` 的 `ingress` 行；單主機通常是池的第一個 `.201`，建叢集時就拿走）。Hubble 的 relay 與 UI 也在，只開 ClusterIP：
 
 ```bash
 cilium hubble ui                      # 把 UI port-forward 到 http://localhost:12000 並開瀏覽器（--open-browser=false 只轉不開）
@@ -220,7 +220,7 @@ tkctl disconnect cluster a b        # 斷開一對；delete cluster 會自己先
 - `connect` 做完會從兩邊探測對面：節點之間 ping，pod 之間以 HTTP 打對面 coredns 的 readiness（pod 沒有 NET_RAW，不能 ping）；探測失敗會印 `FAIL` 並以結束碼 1 收場，但 mesh 已經接上（問題在網路，`disconnect` 可以還原）。
 - global service 是 Cilium 原生的，tkctl 不包也不代標：兩邊同 namespace 同 name 的 Service 都加 `service.cilium.io/global: "true"`（一邊沒有 pod 也可以，流量就全去另一邊）；`service.cilium.io/shared: "false"` 讓這邊的 backend 不分享出去；`service.cilium.io/affinity: local|remote|none` 調偏好。`externalTrafficPolicy: Local` 的 Service 從 LoadBalancer 位址或 NodePort 進來只打本節點的 backend，對面永遠不算；叢集內用 ClusterIP 不受影響。
 - DNS：每個叢集的 cluster domain 是 `<名稱>.k8s`，pod 用短名（`echo`、`echo.default`、`echo.default.svc`）兩邊都通；寫死完整 FQDN 的 workload 搬叢集要改最後一段。
-- 對外入口：HTTP/HTTPS/gRPC 走 Gateway API 或 Ingress（共用的 cilium-ingress 位址；一個叢集一個入口位址，換叢集時外面只改一個位址，HTTPRoute 的權重就是逐步切流量的工具）；非 HTTP 走 LoadBalancer Service；前面已有外部負載平衡器時讓它只做 L4，L7 交給叢集裡的 Gateway。Cilium 的 Gateway controller 在 cilium-operator 重啟後可能不回來（上游 cilium/cilium#48083，`verify` 的 `cilium-operator` 檢查會指出），復原是 `kubectl -n kube-system rollout restart deploy/cilium-operator`。
+- 對外入口：HTTP/HTTPS/gRPC 走 Gateway API（一個叢集一個入口位址，換叢集時外面只改一個位址，HTTPRoute 的權重就是逐步切流量的工具）；非 HTTP 走 LoadBalancer Service；前面已有外部負載平衡器時讓它只做 L4，L7 交給叢集裡的 Gateway。`Ingress` 物件也能用，全部共用 cilium-ingress 那一個位址、沒有權重。Cilium 的 Gateway controller 在 cilium-operator 重啟後可能不回來（上游 cilium/cilium#48083，`verify` 的 `cilium-operator` 檢查會指出），復原是 `kubectl -n kube-system rollout restart deploy/cilium-operator`。
 - 單主機之間（同一台主機的兩個叢集）也能接，e2e 就是這樣測的。主機若裝了 Docker，它把 `FORWARD` 預設 DROP，兩個 bridge 之間的 pod 流量會被擋，`connect` 的探測會指出，`sudo iptables -I DOCKER-USER -j ACCEPT` 放行。
 - tk8s 不提供外部 LB 或 DNS；lab 裡退掉舊叢集時客戶端要自己改用新叢集的位址。
 

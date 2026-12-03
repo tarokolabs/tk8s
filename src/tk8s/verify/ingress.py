@@ -8,9 +8,17 @@ from .report import NS, Report
 
 
 def check_ingress(r: Report) -> None:
-    """The echo backend comes from check_gateway; without it there is nothing to route to, and
-    the Gateway check has already reported why."""
+    """The echo backend comes from check_gateway: without it there is nothing to route to, and the
+    Gateway check has already said why. A cluster from before the Ingress controller has no
+    cilium-ingress Service; that is a SKIP with the recreate hint, as node-sizes does."""
+    rc, _ = r.kubectl(
+        "-n", "kube-system", "get", "svc", "cilium-ingress", "-o", "jsonpath={.metadata.name}"
+    )
+    if rc != 0:
+        r.skip("Ingress", "cluster created before the Ingress controller (recreate it)")
+        return
     if not r.gateway_ip:
+        r.skip("Ingress", "needs the echo backend the Gateway check could not bring up")
         return
     c = r.ctx.require_cluster()
     r.kubectl(

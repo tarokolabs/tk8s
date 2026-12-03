@@ -128,8 +128,9 @@ def run(ctx: Context, only: str | None = None) -> int:
                 printed = section
             check(r)
     finally:
-        # The Gateway and its routes go before the namespace: cilium-operator reconciling a
-        # Gateway inside a terminating namespace fails in a loop until it loses its lease.
+        # The Gateway, its routes and the Ingress go before the namespace: cilium-operator
+        # reconciling a Gateway inside a terminating namespace fails in a loop until it loses its
+        # lease.
         r.kubectl(
             "delete",
             "-n",

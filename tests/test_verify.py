@@ -89,6 +89,12 @@ def healthy(ctx: Context, host: FakeHost) -> None:
     host.responses[("kubectl", "get", "ingress", "-n", "tk-verify", "echo", "-o")] = Result(
         0, "172.22.0.201", ""
     )
+    host.responses[("kubectl", "-n", "kube-system", "get", "svc", "cilium-ingress")] = Result(
+        0, "cilium-ingress", ""
+    )
+    host.responses[("kubectl", "-n", "kube-system", "get", "deploy", "hubble-relay")] = Result(
+        0, "hubble-relay", ""
+    )
     host.responses[("kubectl", "-n", "kube-system", "wait", "deploy/hubble-relay")] = Result(
         0, "", ""
     )
@@ -868,8 +874,9 @@ def test_ingress_check_waits_for_the_shared_address_and_the_backend(
         and c.input
         and "kind: Ingress" in c.input
     ]
+    assert applied
     manifest = applied[0].input or ""
-    assert applied and "host: ingress.demo.test" in manifest
+    assert "host: ingress.demo.test" in manifest
     assert "ingressClassName" not in manifest  # the default class is what is under test
     curl = next(c.argv for c in host.calls if c.argv[:5] == ["curl", "-s", "-m", "8", "-H"])
     assert curl[5:] == ["Host: ingress.demo.test", "http://172.22.0.201/hostname"]
@@ -886,11 +893,49 @@ def test_ingress_check_fails_when_cilium_ingress_has_no_address(
     assert "FAIL  Ingress address — cilium-ingress has no LoadBalancer IP" in host.lines
 
 
-def test_ingress_check_is_silent_without_the_gateway_backend(ctx: Context, host: FakeHost) -> None:
+def test_ingress_check_skips_without_the_gateway_backend(ctx: Context, host: FakeHost) -> None:
+    """The Gateway check builds the echo backend; when it could not, the Ingress has nothing to
+    route to and says so instead of failing a second time for the same cause."""
     healthy(ctx, host)
     host.responses[("kubectl", "get", "gateway", "-n", "tk-verify", "gw", "-o")] = Result(0, "", "")
     verify.run(ctx, only="ingress")
-    assert not any("Ingress" in ln for ln in host.lines if ln.startswith(("PASS", "FAIL")))
+    assert (
+        "SKIP  Ingress — needs the echo backend the Gateway check could not bring up" in host.lines
+    )
+    assert not any(c.input and "kind: Ingress" in c.input for c in host.calls)
+
+
+def test_ingress_and_hubble_skip_on_a_cluster_from_before_them(
+    ctx: Context, host: FakeHost
+) -> None:
+    """A cluster built before this version has no cilium-ingress Service and no hubble-relay:
+    SKIP with the recreate hint, as node-sizes does, so yesterday's green verify stays green."""
+    healthy(ctx, host)
+    host.responses[("kubectl", "-n", "kube-system", "get", "svc", "cilium-ingress")] = Result(
+        1, "", "NotFound"
+    )
+    host.responses[("kubectl", "-n", "kube-system", "get", "deploy", "hubble-relay")] = Result(
+        1, "", "NotFound"
+    )
+    assert verify.run(ctx) == 0
+    assert (
+        "SKIP  Ingress — cluster created before the Ingress controller (recreate it)" in host.lines
+    )
+    assert "SKIP  hubble — cluster created before Hubble relay and UI (recreate it)" in host.lines
+    assert host.lines[-1] == "PASS 16  FAIL 0  SKIP 4"
+    assert not any(c.input and "kind: Ingress" in c.input for c in host.calls)
+    assert not any(c.argv[:4] == ["kubectl", "-n", "kube-system", "wait"] for c in host.calls)
+
+
+def test_hubble_check_tells_a_failed_exec_from_no_flows(ctx: Context, host: FakeHost) -> None:
+    """On a Degraded multi-host cluster ds/cilium may pick an agent on the dead host; that is
+    not "no flows"."""
+    healthy(ctx, host)
+    host.responses[("kubectl", "-n", "kube-system", "exec", "ds/cilium")] = Result(
+        1, "", "error: unable to upgrade connection: container not found"
+    )
+    assert verify.run(ctx, only="hubble") == 1
+    assert "FAIL  hubble flows — hubble status failed in the agent (kubectl exec)" in host.lines
 
 
 def test_hubble_check_fails_when_relay_or_ui_is_not_available(ctx: Context, host: FakeHost) -> None:
