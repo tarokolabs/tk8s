@@ -724,3 +724,36 @@ def test_resolve_multi_host_takes_the_smallest_nic_mtu() -> None:
     assert resolved(multi_user(), lans=lans, operator="op").spec.network.mtu == 1500
     jumbo = {n: dataclasses.replace(f, mtu=9000) for n, f in MULTI_LANS.items()}
     assert resolved(multi_user(), lans=jumbo, operator="op").spec.network.mtu == 9000
+
+
+def with_cilium_values(values: dict[str, str | int | bool] | None) -> model.UserCluster:
+    spec = DEMO_USER.spec.model_copy(update={"cilium_values": values})
+    return DEMO_USER.model_copy(update={"spec": spec})
+
+
+def test_protected_cilium_values_are_refused_naming_every_key() -> None:
+    u = with_cilium_values({"routingMode": "tunnel", "cluster.id": 9, "debug.enabled": True})
+    with pytest.raises(
+        PlanError,
+        match=r"spec\.cilium_values: tkctl manages cluster\.id, routingMode; these keys cannot be "
+        r"overridden \(they hold the cluster, verify and Cluster Mesh together\)",
+    ):
+        validate(u)
+
+
+def test_cilium_values_land_in_the_spec_and_a_resume_refuses_a_change() -> None:
+    c = res(with_cilium_values({"debug.enabled": True}))
+    assert c.spec.cilium_values == {"debug.enabled": True}
+    assert res(with_cilium_values({"debug.enabled": True}), existing=c).spec.cilium_values == {
+        "debug.enabled": True
+    }
+    with pytest.raises(
+        PlanError,
+        match=r"cluster\.yaml has cilium_values \{'debug\.enabled': True\}; the definition now "
+        r"says \{\}: delete the cluster to change them",
+    ):
+        res(with_cilium_values(None), existing=c)
+    plain = res(DEMO_USER)
+    assert plain.spec.cilium_values is None
+    with pytest.raises(PlanError, match=r"has cilium_values \{\}; the definition now says"):
+        res(with_cilium_values({"debug.enabled": True}), existing=plain)
