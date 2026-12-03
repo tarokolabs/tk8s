@@ -269,6 +269,16 @@ def describe_addons(ctx: Context, state: str) -> None:
     ctx.say(f"  local-path      {lp.rsplit(':', 1)[-1] or 'not installed'}")
     rc = ask("get", "runtimeclass", "-o", 'jsonpath={range .items[*]}{.metadata.name}{" "}{end}')
     ctx.say(f"  runtimeclass    {rc or 'none'}")
+    svc = ("-n", "kube-system", "get", "svc", "cilium-ingress", "-o")
+    if not ask(*svc, "jsonpath={.metadata.name}"):  # a cluster from before the Ingress controller
+        ctx.say("  ingress         not installed")
+    else:
+        ip = ask(*svc, "jsonpath={.status.loadBalancer.ingress[0].ip}")
+        note = "  (IngressClass cilium, default; one address shared by every Ingress)" if ip else ""
+        ctx.say(f"  ingress         {ip or 'pending'}{note}")
+    ui = ask("-n", "kube-system", "get", "deploy", "hubble-ui", "-o", "jsonpath={.metadata.name}")
+    how = "cilium hubble ui  -> http://localhost:12000"
+    ctx.say(f"  hubble-ui       {how if ui else 'not installed'}")
 
 
 def host_ip(ctx: Context) -> str:

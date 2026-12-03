@@ -78,7 +78,8 @@ Create flags:
   --ip-range POOL        addresses reserved for the cluster on the hosts' LAN: A-B segments,
                          comma-separated, the end may be a last octet (192.168.1.64-70,
                          192.168.1.80-89); router, nodes, the operator's shim, the 6th from
-                         the end for Cluster Mesh, the last 5 as the LoadBalancer pool.
+                         the end for Cluster Mesh, the last 5 as the LoadBalancer pool (one
+                         goes to the shared Ingress entry at create).
                          With --driver bridge exactly 6: Cluster Mesh and the LoadBalancer pool
   --driver macvlan|bridge
                          multi-host node network (default macvlan: every container on the LAN

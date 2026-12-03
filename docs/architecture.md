@@ -152,6 +152,15 @@ tkctl 渲染的是 `tkctl.boot`；VyOS 開機前的 `vyos-preconfig-bootup.scrip
 
 **看得到的現象與邊界。** 主機的 `eth0` 位址連不到自己這台的容器（操作台經 shim），容器也連不到主機的 `eth0` 位址；`lscpu`／`nproc` 等節點內的現象同單主機。`verify` 多一段 `[hosts]`（每台 ssh 可達、target active、shim 存在），單主機不印。這版不支援：`--gvisor`（tarball 要送到每台）、`spec.network.nodes`／`router` 明寫、建立後增減主機（`spec.hosts` 固定；要加主機就重建）、不在同一個 L2 的操作台、把操作台搬到另一台**節點**主機（它需要 shim；搬到非節點的機器只要改 `status.operator` 並補上原操作台的 `ssh`）、`tkctl pull images --hosts`（在每台主機各跑，或讓 create 的 images phase 做）。沒有 `cluster.yaml` 的 `delete cluster` 只認得操作台這台，其他主機要各自跑一次。
 
+## Ingress 與 Hubble UI
+
+兩者都是 cni 階段 `cilium install` 的 `--set`，沒有新 phase、沒有旗標、沒有 `cluster.yaml` 欄位：
+
+- Ingress：`ingressController.enabled=true`、`default=true`（IngressClass `cilium` 標成預設，教材的 `Ingress` 不用寫 `ingressClassName`）、`loadbalancerMode=shared`（全叢集一個 `kube-system/cilium-ingress` LoadBalancer Service，所有 Ingress 共用那個位址；`dedicated` 每個 Ingress 一個位址，bridge 驅動的 5 個撐不住）。這個 Service 的 `externalTrafficPolicy` 留 chart 預設的 `Cluster`：它的 EndpointSlice 只有一個假 endpoint（192.192.192.192），設成 `Local` 時沒有任何節點算「有本地 endpoint」，L2 announcer 就不宣告它的位址（lab 實測：位址配到了、ARP 沒人回）；Gateway 的 Service 則由 operator 把後端 pod IP 鏡射進 EndpointSlice，所以 `Local` 在那裡可行。資料面就是 Gateway API 用的 `cilium-envoy` DaemonSet，沒有新 image；流量進到哪個節點就交給那個節點自己的 Envoy（`cilium-dbg service list` 看到的後端是 `127.0.0.1:<proxy port>`），不跨節點、不 SNAT，客戶端 IP 一樣看得到。代價是 `default-pool` 在 cni 階段就被拿走 1 個位址（單主機 `.201`–`.219` 剩 18，bridge 的 5 個剩 4）。
+- Hubble：agent 端本來就開著（每個 cilium agent 收自己節點的 flow），`hubble.relay.enabled=true`、`hubble.ui.enabled=true` 補上 relay 與 UI 兩個 Deployment，relay↔agent 的 mTLS 憑證由 helm 產生（離線可用）。UI 只開 ClusterIP，不占 LoadBalancer 位址，`cilium hubble ui` port-forward 到 `localhost:12000`。三個 image（hubble-relay、hubble-ui、hubble-ui-backend）由 `images.py` 的 `cilium install --dry-run` 帶同樣兩條 `--set` 列出來，`tkctl pull images` 收進 store，離線建叢集才不會在 `cilium status --wait` 卡住。
+
+`verify` 的 `[ingress]` 用 Gateway 檢查建的 echo 後端套一份不寫 class 的 Ingress，等 status 出現共用位址後從主機 curl；`[hubble]` 等兩個 Deployment Available，再從任一 agent 的 `hubble status` 讀 `Current/Max Flows`（有千分位逗號）判斷 > 0。`describe` 的 Addons 段多 `ingress`（位址，或 `pending`／`not installed`）與 `hubble-ui` 兩行。
+
 ## Cluster Mesh
 
 `tkctl connect cluster` 用的是 Cilium Cluster Mesh，叢集本身不多裝什麼，只有建叢集時就備好的三件事：

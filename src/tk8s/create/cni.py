@@ -1,5 +1,5 @@
-"""cni: cilium (kube-proxy replacement, LB-IPAM with L2 announcements, the Gateway API
-controller); then wait for every node to be Ready.
+"""cni: cilium (kube-proxy replacement, LB-IPAM with L2 announcements, the Gateway API and
+Ingress controllers, Hubble relay and UI); then wait for every node to be Ready.
 
 The Gateway API CRDs, the cilium chart and the cilium CLI are pinned in versions.yaml; the CRDs
 and the chart are vendored under manifests/, so nothing here fetches from helm.cilium.io."""
@@ -57,6 +57,22 @@ def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[s
         "bpf.lbExternalClusterIP=true",
         "gatewayAPI.enabled=true",
         "gatewayAPI.externalTrafficPolicy=Local",
+        # Ingress through the same Envoy: one shared LoadBalancer address for every Ingress (a
+        # dedicated one each would exhaust the bridge driver's 5), IngressClass cilium by default.
+        # Its Service keeps externalTrafficPolicy Cluster: the shared Service has only a dummy
+        # endpoint, so under Local no node would L2-announce its address (the Gateway's Service
+        # gets the backend endpoints mirrored in, which is why Local works there). Traffic landing
+        # on a node goes to that node's own Envoy, so the client IP is kept anyway.
+        "ingressController.enabled=true",
+        "ingressController.default=true",
+        "ingressController.loadbalancerMode=shared",
+        # Hubble: the agents already collect flows; relay and UI make them visible
+        "hubble.relay.enabled=true",
+        "hubble.ui.enabled=true",
+        # the relay finds the agents through hubble-peer.kube-system.svc.<cluster domain>; the
+        # chart assumes cluster.local, tk8s clusters are <name>.k8s (seen on the lab: relay never
+        # ready, "name resolver error: produced zero addresses")
+        f"hubble.peerService.clusterDomain={c.domain}",
     ]
     argv = ["cilium", action, "--version", v.cilium, "--chart-directory", str(chart)]
     for s in settings:
@@ -209,7 +225,7 @@ def install_cilium(ctx: Context) -> None:
 
 INSTALL = Phase(
     "install",
-    "install the CNI (cilium: kube-proxy replacement, LB-IPAM, Gateway API)",
+    "install the CNI (cilium: kube-proxy replacement, LB-IPAM, Gateway API, Ingress, Hubble)",
     install_done,
     install_cilium,
 )
