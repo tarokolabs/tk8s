@@ -1,35 +1,35 @@
 # Single source of truth for pinned component versions.
 # Read by tk8s (versions.py), install.sh, build-images.sh and the release workflow (sed).
 kubernetes:
-  default: "1.37.2"
-  previous: "1.36.6"
+  default: "1.37.3"
+  previous: "1.36.7"
 # CRI-O for the node image, by Kubernetes minor (CRI-O's minor follows Kubernetes'; the patch is
 # pinned here). Static bundle from https://storage.googleapis.com/cri-o/artifacts/, with a checksum.
 crio:
-  "1.37": "v1.37.2"
-  "1.36": "v1.36.7"
-cilium: "1.20.4"
-cilium_cli: "v0.20.2"
-cni_plugins: "v1.9.1"
+  "1.37": "v1.37.5"
+  "1.36": "v1.36.10"
+cilium: "1.20.5"
+cilium_cli: "v0.20.3"
+cni_plugins: "v1.10.0"
 metrics_server: "v0.9.1"
-local_path_provisioner: "v0.0.37"
+local_path_provisioner: "v0.0.38"
 # gVisor release (single gvisor.tar.zstd per release); installed into nodes by addons:gvisor
-gvisor: "20261026.0"
+gvisor: "20261130.0"
 gateway_api: "v1.6.3"
 # The router container of every cluster (VyOS rolling, built from the nightly ISO by
 # images/router/; the apiserver load balancer and, from Plan 2 on, the BGP router). The build
 # number is the nightly tag without "-rolling"; the checksum is of the generic-amd64 ISO. Move
 # both to the newest nightly at every release.
-vyos: "2026.10.29-0020"
-vyos_sha256: "ef942258d93a5600544351b7b6277a80a08370276355f926070143aadd00576f"
+vyos: "2026.12.03-0022"
+vyos_sha256: "da8dd6ac35d28cf21ae5bd5774a1190f7a20284592bba137c2bf1c8460b458c3"
 # crun for the e2e runner only (Ubuntu 24.04 ships 1.14, too old for podman 5); nodes get crun from CRI-O
-crun: "1.30.1"
+crun: "1.31"
 # podman built from source on the e2e runner (Ubuntu 24.04 ships 4.9); hosts need >= 5.4
-podman: "5.8.9"
+podman: "5.8.11"
 # uv for install.sh: fetches Python 3.14 and the locked dependencies; the release tarball is
 # checked against its published sha256
-uv: "0.13.6"
+uv: "0.13.12"
 # Images used by tkctl verify's test pods
 verify_busybox: "docker.io/library/busybox:1.38.0"
 verify_alpine: "docker.io/library/alpine:3.24"
-verify_agnhost: "registry.k8s.io/e2e-test-images/agnhost:2.66.1"
+verify_agnhost: "registry.k8s.io/e2e-test-images/agnhost:2.67.0"

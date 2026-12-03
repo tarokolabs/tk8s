@@ -57,7 +57,7 @@ tkctl create cluster ha --mode ha --hosts a=local,b=tux@192.168.1.231,c=192.168.
 tkctl create cluster vm --hosts a=local,b=esx-b,c=esx-c --ip-range 192.168.1.70-75 --driver bridge --control-planes 3 --workers 2
                                                          # as above, but the switch rejects extra MACs (VMware): the nodes sit behind each host's bridge, the hosts route between them
 tkctl create cluster sandbox --gvisor                   # adds a gvisor RuntimeClass
-tkctl create cluster old --k8s 1.36.6                   # the previous minor
+tkctl create cluster old --k8s 1.36.7                   # the previous minor
 tkctl create cluster big --cpu 4 --memory 8G
 tkctl create cluster bare --skip-phases cni,addons    # stop after kubeadm and install your own CNI (the cluster stays Creating)
 ```
@@ -68,7 +68,7 @@ tkctl create cluster bare --skip-phases cni,addons    # stop after kubeadm and i
 [preflight] check the host: podman, systemd, cgroup v2, swap, sudo, sysctls, data tree, node sizes
   preflight ok: podman 5.4.2, systemd, cgroup v2, swap off, host bridge-nf off, ip_forward on, /opt/taroko owned by student, host 8 cpu, 32102 MiB
 [plan] resolve cluster.yaml: defaults, subnet, node names
-  cluster demo: 1 control plane + 2 workers, K8s 1.37.2, subnet 172.22.0.0/24
+  cluster demo: 1 control plane + 2 workers, K8s 1.37.3, subnet 172.22.0.0/24
 [images] already done
 [units] write the Quadlet units, the target, the routes and the LB config
   $ sudo -n install -D -m 644 /dev/stdin /etc/containers/systemd/demo/demo.network
@@ -233,7 +233,7 @@ kind: Cluster
 metadata:
   name: tkdt
 spec:
-  kubernetes: "1.37.2"
+  kubernetes: "1.37.3"
   datapath: auto           # auto | netkit | veth
   gvisor: false
   nodes:
