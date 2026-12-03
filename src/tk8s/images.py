@@ -10,7 +10,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import model, podman
-from .create import router
+from .create import cilium_values, router
 from .datatree import data_dirs
 from .host import HostError
 from .model import node_image
@@ -245,6 +245,10 @@ def wanted(ctx: Context, k8s: str) -> list[str]:
             "hubble.relay.enabled=true",
             "--set",
             "hubble.ui.enabled=true",
+            # the cluster's own values, so a value that renders an extra image lists it here; the
+            # create images phase has the cluster, tkctl pull images has none (the README says
+            # the first create with such a value has to be online)
+            *cilium_values.set_args(ctx.cluster.spec.cilium_values if ctx.cluster else None),
             "--dry-run",
         ],
         env={"KUBECONFIG": "/nonexistent", "HOME": "/tmp"},

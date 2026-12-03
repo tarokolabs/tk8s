@@ -469,3 +469,26 @@ def test_dry_run_asks_the_chart_for_hubble_relay_and_ui(ctx: Context, host: Fake
     joined = " ".join(dry)
     assert "--set hubble.relay.enabled=true --set hubble.ui.enabled=true" in joined
     assert "--set clustermesh.useAPIServer=true" in joined and dry[-1] == "--dry-run"
+
+
+def test_dry_run_carries_the_clusters_cilium_values_when_there_is_a_cluster(
+    ctx: Context, host: FakeHost
+) -> None:
+    """A user value that renders an extra image gets it into the store only if the dry-run that
+    lists the images carries the value too (create's images phase has the cluster)."""
+    sources(host)
+    c = ctx.require_cluster()
+    spec = c.spec.model_copy(update={"cilium_values": {"spire.enabled": True}})
+    ctx.cluster = c.model_copy(update={"spec": spec})
+    images.wanted(ctx, K8S)
+    dry = next(x.argv for x in host.calls if x.argv[:2] == ["cilium", "install"])
+    assert dry[-3:] == ["--set", "spire.enabled=true", "--dry-run"]
+
+
+def test_dry_run_without_a_cluster_carries_no_user_values(ctx: Context, host: FakeHost) -> None:
+    """tkctl pull images has no cluster: the store gets tkctl's own list."""
+    sources(host)
+    ctx.cluster = None
+    images.wanted(ctx, K8S)
+    dry = next(x.argv for x in host.calls if x.argv[:2] == ["cilium", "install"])
+    assert dry[-3:] == ["--set", "hubble.ui.enabled=true", "--dry-run"]
