@@ -172,6 +172,20 @@ kubectl -n kube-system port-forward svc/hubble-ui 12000:80   # the same without 
 
 `tkctl verify cluster` checks both (`[ingress]`, `[hubble]`). Clusters built before this version have neither; rebuild to get them.
 
+### Your own Cilium values
+
+A cluster can carry extra Cilium Helm values, for the things a course wants to switch on (default-deny with `policyEnforcementMode`, WireGuard with `encryption.type`, Hubble metrics, the bandwidth manager, BGP control plane): `spec.cilium_values` in the definition file, dotted keys with scalar values, or `--cilium-set KEY=VALUE` on the command line (repeatable; over `-f` a flag's key wins, the file's other keys stay). Both are passed to `cilium install` after tkctl's own settings and recorded in `cluster.yaml` (`tkctl describe cluster` lists them):
+
+```yaml
+spec:
+  cilium_values:
+    policyEnforcementMode: always       # a string, passed with --set-string
+    hubble.metrics.enabled: "{dns,drop}"  # {a,b} is Helm's list syntax, passed as is
+    operator.replicas: 1                # integers and true/false keep their type (--set)
+```
+
+Rules: a value is a string, an integer or `true`/`false` (quote a version-like `"1.20"`, YAML would read it as 1.2); `--cilium-set` types `true`/`false` and integers the same way and keeps the rest as strings. tkctl's own settings cannot be overridden (`routingMode`, `kubeProxyReplacement`, `ipam.*`, `cluster.*`, `clustermesh.*`, `l2announcements.*`, `gatewayAPI.*`, `ingressController.*`, the Hubble relay/UI switches, …): `create` refuses them by name, because the cluster, `verify` and Cluster Mesh rely on them. The chart does not reject a key it does not know, so a typo is silently a no-op: check with `kubectl -n kube-system get cm cilium-config -o yaml`. A value that makes the chart render an extra image (say `spire.enabled`) needs the first `create` online, so its image gets pulled; `tkctl pull images` has no cluster and lists only tkctl's own. Changing the values of an existing cluster means recreating it (a resume with different values is refused), and `verify` checks tkctl's settings, not yours.
+
 ### Multiple hosts
 
 `--hosts` spreads the node containers and the routers over several hosts on the same L2 so that no single host is a single point of failure. The machine running `tkctl` is the operator host: `cluster.yaml` and the kubeconfig live there, and every command for another host goes over ssh. `-v` prints them as `$ ssh tux@192.168.1.231 'sudo -n podman …'`, reproducible by hand like everything else. Once up, the cluster does not depend on the operator host: each host's units start on their own after a reboot.
@@ -247,6 +261,8 @@ spec:
   kubernetes: "1.37.3"
   datapath: auto           # auto | netkit | veth
   gvisor: false
+  cilium_values:           # extra Cilium Helm values, dotted keys; tkctl's own settings are protected
+    debug.enabled: true
   nodes:
     - role: control-plane
       cpu: 4

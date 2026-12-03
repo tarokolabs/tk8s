@@ -992,3 +992,24 @@ def test_stop_of_a_bridge_cluster_waits_for_the_route_units_too(
         "demo-underlay.service",
         "demo-routes.service",
     ]
+
+
+def test_describe_lists_the_clusters_own_cilium_values(ctx: Context, host: FakeHost) -> None:
+    c = ctx.require_cluster()
+    values = {"hubble.metrics.enabled": "{dns,drop}", "debug.enabled": True, "operator.replicas": 1}
+    ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"cilium_values": values})})
+    lifecycle.describe(ctx, on_disk(ctx, host), None)
+    out = "\n".join(host.lines)
+    assert (
+        "Kubernetes:  1.37.3   cni: cilium   datapath: auto   gvisor: false\n"
+        "Cilium values:\n"
+        "  debug.enabled: true\n"
+        '  hubble.metrics.enabled: "{dns,drop}"\n'
+        "  operator.replicas: 1\n"
+        "Network:" in out
+    )
+
+
+def test_describe_has_no_cilium_values_section_without_any(ctx: Context, host: FakeHost) -> None:
+    lifecycle.describe(ctx, on_disk(ctx, host), None)
+    assert "Cilium values" not in "\n".join(host.lines)

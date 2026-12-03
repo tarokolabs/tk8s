@@ -172,6 +172,20 @@ kubectl -n kube-system port-forward svc/hubble-ui 12000:80   # 沒有 cilium CLI
 
 `tkctl verify cluster` 兩個都檢查（`[ingress]`、`[hubble]`）。這版之前建的叢集兩者都沒有，重建才有。
 
+### 自帶 Cilium 設定
+
+叢集可以帶額外的 Cilium Helm 值，給教材想打開的功能（`policyEnforcementMode` 的 default-deny、`encryption.type` 的 WireGuard、Hubble metrics、bandwidth manager、BGP control plane）：定義檔的 `spec.cilium_values`（點號 key、純量值），或命令列的 `--cilium-set KEY=VALUE`（可重複；與 `-f` 同用時旗標的 key 勝出，檔案裡其他 key 留著）。兩者都在 tkctl 自己的設定之後送給 `cilium install`，並記進 `cluster.yaml`（`tkctl describe cluster` 列出來）：
+
+```yaml
+spec:
+  cilium_values:
+    policyEnforcementMode: always       # 字串，用 --set-string 傳
+    hubble.metrics.enabled: "{dns,drop}"  # {a,b} 是 Helm 的 list 寫法，原樣傳
+    operator.replicas: 1                # 整數與 true/false 保留型別（--set）
+```
+
+規則：值是字串、整數或 `true`／`false`（像版本號的 `"1.20"` 要加引號，YAML 會把它讀成 1.2）；`--cilium-set` 對 `true`／`false` 與整數一樣轉型，其餘留字串。tkctl 自己的設定不能蓋（`routingMode`、`kubeProxyReplacement`、`ipam.*`、`cluster.*`、`clustermesh.*`、`l2announcements.*`、`gatewayAPI.*`、`ingressController.*`、Hubble relay／UI 的開關等）：`create` 會指名拒絕，因為叢集、`verify` 與 Cluster Mesh 都靠它們。chart 不會拒絕它不認得的 key，拼錯只是默默沒效果：用 `kubectl -n kube-system get cm cilium-config -o yaml` 確認。會讓 chart 多 render 出 image 的值（例如 `spire.enabled`）第一次 `create` 要有網路，image 才拉得到；`tkctl pull images` 沒有叢集，只列 tkctl 自己的。要改既有叢集的值得重建（帶著不同的值 resume 會被拒絕），`verify` 驗的是 tkctl 的設定，不是你的。
+
 ### 多主機
 
 `--hosts` 把節點容器與 router 分散到同一個 L2 的多台主機上，目的是沒有任何一台主機是單點。跑 `tkctl` 的機器是操作台，`cluster.yaml` 與 kubeconfig 在它上面；對其他主機的每一道指令都走 ssh，`-v` 印出來的是 `$ ssh tux@192.168.1.231 'sudo -n podman …'`，一樣可以手動重現。叢集跑起來後不依賴操作台：每台主機的 unit 重開機自己起來。
@@ -247,6 +261,8 @@ spec:
   kubernetes: "1.37.3"
   datapath: auto           # auto | netkit | veth
   gvisor: false
+  cilium_values:           # 額外的 Cilium Helm 值，點號 key；tkctl 自己的設定受保護
+    debug.enabled: true
   nodes:
     - role: control-plane
       cpu: 4
