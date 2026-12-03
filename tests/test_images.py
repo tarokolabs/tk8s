@@ -24,6 +24,9 @@ CILIUM_DRY = (
     '      image: "quay.io/cilium/cilium-envoy:v1.37.6-1@sha256:cccc"\n'
     '      image: "quay.io/cilium/clustermesh-apiserver:v1.20.4@sha256:dddd"\n'
     '      image: "quay.io/cilium/certgen:v0.4.13@sha256:eeee"\n'
+    '      image: "quay.io/cilium/hubble-relay:v1.20.5@sha256:ffff"\n'
+    '      image: "quay.io/cilium/hubble-ui-backend:v0.13.6@sha256:1111"\n'
+    '      image: "quay.io/cilium/hubble-ui:v0.13.6@sha256:2222"\n'
 )
 MISSING = Result(1, "", "")
 PRESENT = Result(0, "", "")
@@ -51,7 +54,12 @@ def store_pulls(host: FakeHost) -> list[str]:
 def test_wanted_is_derived_sorted_and_unique(ctx: Context, host: FakeHost) -> None:
     sources(host)
     w = images.wanted(ctx, K8S)
-    assert w == sorted(set(w)) and len(w) == 17
+    assert w == sorted(set(w)) and len(w) == 20
+    for img in (
+        "quay.io/cilium/hubble-relay:v1.20.5@sha256:ffff",
+        "quay.io/cilium/hubble-ui:v0.13.6@sha256:2222",
+    ):
+        assert img in w
     assert "quay.io/cilium/clustermesh-apiserver:v1.20.4@sha256:dddd" in w
     assert "quay.io/cilium/certgen:v0.4.13@sha256:eeee" in w
     assert f"registry.k8s.io/kube-apiserver:v{K8S}" in w
@@ -65,11 +73,15 @@ def test_wanted_is_derived_sorted_and_unique(ctx: Context, host: FakeHost) -> No
     assert "--chart-directory" in cil.argv
     # the chart renders the clustermesh-apiserver only when asked, and cilium clustermesh
     # enable makes certgen (a Job) issue its certificates: connect needs both images
-    assert cil.argv[-5:] == [
+    assert cil.argv[-9:] == [
         "--set",
         "clustermesh.useAPIServer=true",
         "--set",
         "clustermesh.apiserver.tls.auto.method=cronJob",
+        "--set",
+        "hubble.relay.enabled=true",
+        "--set",
+        "hubble.ui.enabled=true",
         "--dry-run",
     ]
     assert cil.env == {"KUBECONFIG": "/nonexistent", "HOME": "/tmp"}
@@ -105,10 +117,10 @@ def test_ensure_fresh_host_pulls_everything_once_under_the_lock(
     host.responses[("podman", "image", "exists", NODE)] = [MISSING, Result(0, "", "")]
     host.responses[("podman", "image", "exists")] = MISSING
     images.ensure(ctx, K8S)
-    assert len(store_pulls(host)) == 17
+    assert len(store_pulls(host)) == 20
     assert any(c.argv[:2] == ["mkdir", str(ctx.paths.images_dir / K8S)] for c in host.calls)
     assert host.files[images.conf_path(ctx.paths, K8S)] == images.storage_conf(ctx.paths, K8S)
-    assert any(line.startswith(f"  images {K8S}: 0 present, 17 pulled in ") for line in host.lines)
+    assert any(line.startswith(f"  images {K8S}: 0 present, 20 pulled in ") for line in host.lines)
     assert f"  {NODE} pulled" in host.lines
 
 
@@ -117,7 +129,7 @@ def test_ensure_again_pulls_nothing(ctx: Context, host: FakeHost) -> None:
     images.ensure(ctx, K8S)
     assert store_pulls(host) == []
     where = ctx.paths.images_dir / K8S
-    assert f"  images {K8S}: 17 present, nothing to pull ({where})" in host.lines
+    assert f"  images {K8S}: 20 present, nothing to pull ({where})" in host.lines
 
 
 def test_ensure_pulls_only_the_missing_image(ctx: Context, host: FakeHost) -> None:
@@ -125,7 +137,7 @@ def test_ensure_pulls_only_the_missing_image(ctx: Context, host: FakeHost) -> No
     host.responses[("podman", "image", "exists", "registry.k8s.io/pause:3.10.2")] = MISSING
     images.ensure(ctx, K8S)
     assert store_pulls(host) == ["registry.k8s.io/pause:3.10.2"]
-    assert any(line.startswith(f"  images {K8S}: 16 present, 1 pulled") for line in host.lines)
+    assert any(line.startswith(f"  images {K8S}: 19 present, 1 pulled") for line in host.lines)
 
 
 def test_offline_lists_the_missing_images_and_pulls_nothing(ctx: Context, host: FakeHost) -> None:
@@ -400,7 +412,7 @@ def test_multi_host_images_phase_fills_every_hosts_store_from_one_list(
     assert not images_phase.done(ctx)
     images_phase.run(ctx)
     for name, h in hosts.items():
-        assert len(store_pulls(h)) == 17, name
+        assert len(store_pulls(h)) == 20, name
         assert ["podman", "pull", NODE] in [c.argv for c in h.calls], name
         assert any(c.argv[:2] == ["mkdir", str(ctx.paths.images_dir / K8S)] for c in h.calls)
     # the list is computed on the operator only; the cilium CLI is installed there only
@@ -446,3 +458,14 @@ def test_a_remote_hosts_pulls_take_the_stores_lock_there(
     pulls = [c.argv for c in remote.calls if "pull" in c.argv and "-q" in c.argv]
     assert pulls and all(a[:5] == ["flock", "-w", "600", lock, "podman"] for a in pulls)
     assert not any(c.argv[:1] == ["flock"] for c in hosts["a"].calls)
+
+
+def test_dry_run_asks_the_chart_for_hubble_relay_and_ui(ctx: Context, host: FakeHost) -> None:
+    """The chart renders relay and UI only when enabled, so their images reach the store only if
+    the dry-run asks for them the way install does."""
+    sources(host)
+    images.wanted(ctx, K8S)
+    dry = next(c.argv for c in host.calls if c.argv[:2] == ["cilium", "install"])
+    joined = " ".join(dry)
+    assert "--set hubble.relay.enabled=true --set hubble.ui.enabled=true" in joined
+    assert "--set clustermesh.useAPIServer=true" in joined and dry[-1] == "--dry-run"

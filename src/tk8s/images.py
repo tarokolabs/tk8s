@@ -240,6 +240,11 @@ def wanted(ctx: Context, k8s: str) -> list[str]:
             "clustermesh.useAPIServer=true",
             "--set",
             "clustermesh.apiserver.tls.auto.method=cronJob",
+            # hubble relay and UI render only when enabled (the chart refuses ui without relay)
+            "--set",
+            "hubble.relay.enabled=true",
+            "--set",
+            "hubble.ui.enabled=true",
             "--dry-run",
         ],
         env={"KUBECONFIG": "/nonexistent", "HOME": "/tmp"},
