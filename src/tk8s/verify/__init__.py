@@ -10,6 +10,8 @@ from ..phases import Context, Phase, PhaseFailed
 from .gateway import check_gateway, check_gatewayclass, check_httproute, check_tcproute, check_xff
 from .ha import check_router
 from .hosts import check_hosts
+from .hubble import check_hubble
+from .ingress import check_ingress
 from .mesh import check_mesh
 from .platform import (
     check_cilium,
@@ -50,6 +52,12 @@ CHECKS = [
     ("httproute", "an HTTPRoute reachable from the host", check_httproute),
     ("xff", "X-Forwarded-For carries the client IP", check_xff),
     ("tcproute", "a TCPRoute reachable from the host", check_tcproute),
+    (
+        "ingress",
+        "an Ingress reachable from the host through the shared cilium-ingress address",
+        check_ingress,
+    ),
+    ("hubble", "hubble-relay and hubble-ui Available, the agents holding flows", check_hubble),
 ]
 PHASES: list[Phase] = [Phase(name, summary, None, lambda ctx: None) for name, summary, _ in CHECKS]
 # A check that reads what an earlier one set up (the Gateway's address, the gVisor pod's output)
@@ -58,6 +66,7 @@ PREREQUISITES = {
     "httproute": ["gateway"],
     "xff": ["gateway"],
     "tcproute": ["gateway"],
+    "ingress": ["gateway"],  # the echo backend and its Service
     "gvisor-network": ["runtimeclass-gvisor"],
 }
 SECTIONS = {
@@ -71,6 +80,8 @@ SECTIONS = {
     "runtimeclass-crun": "runtimeclass",
     "router": "router",
     "gatewayclass": "gateway-api",
+    "ingress": "ingress",
+    "hubble": "hubble",
 }
 
 
@@ -123,7 +134,7 @@ def run(ctx: Context, only: str | None = None) -> int:
             "delete",
             "-n",
             NS,
-            "gateway,httproute,tcproute",
+            "gateway,httproute,tcproute,ingress",
             "--all",
             "--ignore-not-found",
             "--wait=true",

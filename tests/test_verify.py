@@ -81,9 +81,22 @@ def healthy(ctx: Context, host: FakeHost) -> None:
     host.responses[("curl", "-s", "-m", "8", "-H")] = [
         Result(0, "echo-abc", ""),
         Result(0, "172.22.0.254", ""),
+        Result(0, "echo-ing", ""),  # httproute, xff, then the Ingress
     ]
     host.responses[("curl", "-s", "-m", "8", "http://172.22.0.200:9000/hostname")] = Result(
         0, "echo-xyz", ""
+    )
+    host.responses[("kubectl", "get", "ingress", "-n", "tk-verify", "echo", "-o")] = Result(
+        0, "172.22.0.201", ""
+    )
+    host.responses[("kubectl", "-n", "kube-system", "wait", "deploy/hubble-relay")] = Result(
+        0, "", ""
+    )
+    host.responses[("kubectl", "-n", "kube-system", "exec", "ds/cilium")] = Result(
+        0,
+        "Healthcheck (via unix:///var/run/cilium/hubble.sock): Ok\n"
+        "Current/Max Flows: 4,095/4,095 (100.00%)\nFlows/s: 5.63\n",
+        "",
     )
 
 
@@ -91,10 +104,10 @@ def lines(host: FakeHost, prefix: str) -> list[str]:
     return [line for line in host.lines if line.startswith(prefix)]
 
 
-def test_all_healthy_is_16_pass_2_skip(ctx: Context, host: FakeHost) -> None:
+def test_all_healthy_is_18_pass_2_skip(ctx: Context, host: FakeHost) -> None:
     healthy(ctx, host)
     assert verify.run(ctx) == 0
-    assert host.lines[-1] == "PASS 16  FAIL 0  SKIP 2"
+    assert host.lines[-1] == "PASS 18  FAIL 0  SKIP 2"
     for s in (
         "PASS  nodes: 3/3 Ready",
         "PASS  node sizes: capacity and allocatable follow cluster.yaml (kubeReserved 500m/512Mi)",
@@ -113,6 +126,8 @@ def test_all_healthy_is_16_pass_2_skip(ctx: Context, host: FakeHost) -> None:
         "PASS  HTTPRoute reachable from host (backend echo-abc)",
         "PASS  X-Forwarded-For carries the client IP (172.22.0.254)",
         "PASS  TCPRoute reachable from host (backend echo-xyz)",
+        "PASS  Ingress reachable from host (172.22.0.201, backend echo-ing)",
+        "PASS  hubble: relay and ui available, agent holds 4095 flows",
     ):
         assert s in host.lines, s
     pin = ctx.versions.verify_alpine
@@ -134,7 +149,7 @@ def test_one_broken_component_is_one_fail_and_exit_1(ctx: Context, host: FakeHos
     host.responses[("kubectl", "top", "nodes")] = Result(1, "", "")
     assert verify.run(ctx) == 1
     assert "FAIL  kubectl top nodes — metrics-server not ready" in host.lines
-    assert host.lines[-1] == "PASS 15  FAIL 1  SKIP 2"
+    assert host.lines[-1] == "PASS 17  FAIL 1  SKIP 2"
 
 
 def test_kubelet_noise_is_reported_with_the_cgroup(ctx: Context, host: FakeHost) -> None:
@@ -217,7 +232,7 @@ def test_cleanup_removes_the_gateway_objects_before_the_namespace(
             "delete",
             "-n",
             "tk-verify",
-            "gateway,httproute,tcproute",
+            "gateway,httproute,tcproute,ingress",
             "--all",
             "--ignore-not-found",
             "--wait=true",
@@ -828,3 +843,78 @@ def test_tcproute_check_waits_for_a_listener_that_answers_late(
     ]
     verify.run(ctx, only="tcproute")
     assert "PASS  TCPRoute reachable from host (backend echo-late)" in host.lines
+
+
+def test_ingress_check_waits_for_the_shared_address_and_the_backend(
+    ctx: Context, host: FakeHost
+) -> None:
+    """The operator fills the Ingress status only once cilium-ingress has its LB-IPAM address,
+    which on a fresh cluster comes after the pool; the route is programmed a little later still."""
+    healthy(ctx, host)
+    host.responses[("kubectl", "get", "ingress", "-n", "tk-verify", "echo", "-o")] = [
+        Result(0, "", ""),
+        Result(0, "172.22.0.201", ""),
+    ]
+    host.responses[("curl", "-s", "-m", "8", "-H")] = [
+        Result(0, "", ""),
+        Result(0, "echo-late", ""),
+    ]
+    assert verify.run(ctx, only="ingress") == 0
+    assert "PASS  Ingress reachable from host (172.22.0.201, backend echo-late)" in host.lines
+    applied = [
+        c
+        for c in host.calls
+        if c.argv[:5] == ["kubectl", "apply", "-n", "tk-verify", "-f"]
+        and c.input
+        and "kind: Ingress" in c.input
+    ]
+    manifest = applied[0].input or ""
+    assert applied and "host: ingress.demo.test" in manifest
+    assert "ingressClassName" not in manifest  # the default class is what is under test
+    curl = next(c.argv for c in host.calls if c.argv[:5] == ["curl", "-s", "-m", "8", "-H"])
+    assert curl[5:] == ["Host: ingress.demo.test", "http://172.22.0.201/hostname"]
+
+
+def test_ingress_check_fails_when_cilium_ingress_has_no_address(
+    ctx: Context, host: FakeHost
+) -> None:
+    healthy(ctx, host)
+    host.responses[("kubectl", "get", "ingress", "-n", "tk-verify", "echo", "-o")] = Result(
+        0, "", ""
+    )
+    assert verify.run(ctx, only="ingress") == 1
+    assert "FAIL  Ingress address — cilium-ingress has no LoadBalancer IP" in host.lines
+
+
+def test_ingress_check_is_silent_without_the_gateway_backend(ctx: Context, host: FakeHost) -> None:
+    healthy(ctx, host)
+    host.responses[("kubectl", "get", "gateway", "-n", "tk-verify", "gw", "-o")] = Result(0, "", "")
+    verify.run(ctx, only="ingress")
+    assert not any("Ingress" in ln for ln in host.lines if ln.startswith(("PASS", "FAIL")))
+
+
+def test_hubble_check_fails_when_relay_or_ui_is_not_available(ctx: Context, host: FakeHost) -> None:
+    healthy(ctx, host)
+    host.responses[("kubectl", "-n", "kube-system", "wait", "deploy/hubble-relay")] = Result(
+        1, "", "timed out"
+    )
+    assert verify.run(ctx, only="hubble") == 1
+    assert "FAIL  hubble — hubble-relay or hubble-ui not Available" in host.lines
+    waited = next(
+        c.argv for c in host.calls if c.argv[:4] == ["kubectl", "-n", "kube-system", "wait"]
+    )
+    assert waited[4:] == [
+        "deploy/hubble-relay",
+        "deploy/hubble-ui",
+        "--for=condition=Available",
+        "--timeout=15s",
+    ]
+
+
+def test_hubble_check_fails_when_the_agent_holds_no_flows(ctx: Context, host: FakeHost) -> None:
+    healthy(ctx, host)
+    host.responses[("kubectl", "-n", "kube-system", "exec", "ds/cilium")] = Result(
+        0, "Current/Max Flows: 0/4,095 (0.00%)\nFlows/s: 0.00\n", ""
+    )
+    assert verify.run(ctx, only="hubble") == 1
+    assert "FAIL  hubble flows — agent reports no flows" in host.lines

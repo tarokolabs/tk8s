@@ -63,7 +63,7 @@ def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[s
         "ingressController.default=true",
         "ingressController.loadbalancerMode=shared",
         "ingressController.service.externalTrafficPolicy=Local",
-        # Hubble: the agents already collect flows; relay and UI make them visible (cilium hubble ui)
+        # Hubble: the agents already collect flows; relay and UI make them visible
         "hubble.relay.enabled=true",
         "hubble.ui.enabled=true",
     ]
