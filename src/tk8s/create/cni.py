@@ -58,11 +58,14 @@ def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[s
         "gatewayAPI.enabled=true",
         "gatewayAPI.externalTrafficPolicy=Local",
         # Ingress through the same Envoy: one shared LoadBalancer address for every Ingress (a
-        # dedicated one each would exhaust the bridge driver's 5), IngressClass cilium by default
+        # dedicated one each would exhaust the bridge driver's 5), IngressClass cilium by default.
+        # Its Service keeps externalTrafficPolicy Cluster: the shared Service has only a dummy
+        # endpoint, so under Local no node would L2-announce its address (the Gateway's Service
+        # gets the backend endpoints mirrored in, which is why Local works there). Traffic landing
+        # on a node goes to that node's own Envoy, so the client IP is kept anyway.
         "ingressController.enabled=true",
         "ingressController.default=true",
         "ingressController.loadbalancerMode=shared",
-        "ingressController.service.externalTrafficPolicy=Local",
         # Hubble: the agents already collect flows; relay and UI make them visible
         "hubble.relay.enabled=true",
         "hubble.ui.enabled=true",
