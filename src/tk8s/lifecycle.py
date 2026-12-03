@@ -1,12 +1,11 @@
 """Day-2 verbs on an existing cluster: get clusters, describe, stop, start, use. Plain functions in
 the order a person meets them; nothing here has steps to resume, so there are no phases."""
 
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import hosts, kubeconfig, model
-from .create import PHASES, units
+from .create import PHASES, cilium_values, units
 from .create.kubeadm import kubectl
 from .describe_mesh import describe_mesh
 from .describe_router import describe_router
@@ -138,13 +137,6 @@ def list_clusters(ctx: Context) -> None:
 # ---- describe cluster
 
 
-def _cilium_value(v: str | int | bool) -> str:
-    """As the user would write it in YAML: a string quoted, so "true" tells itself from true."""
-    if isinstance(v, bool):
-        return str(v).lower()
-    return json.dumps(v) if isinstance(v, str) else str(v)
-
-
 def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
     if output == "yaml":
         ctx.say(model.dumps(c).rstrip("\n"))
@@ -160,7 +152,7 @@ def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
     if s.cilium_values:
         ctx.say("Cilium values:")
         for k in sorted(s.cilium_values):
-            ctx.say(f"  {k}: {_cilium_value(s.cilium_values[k])}")
+            ctx.say(f"  {k}: {cilium_values.render(s.cilium_values[k])}")
     vip = f"  vip {net.vip}" if net.vip is not None else ""
     ctx.say(
         f"Network:     nodes {net.nodes} (gateway {net.gateway})  pods {net.pods}  "

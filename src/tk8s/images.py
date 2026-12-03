@@ -353,9 +353,14 @@ def ensure(ctx: Context, k8s: str, *, images: list[str] | None = None, cli: bool
             return
         if ctx.options.offline:
             listed = "\n".join(f"  {i}" for i in missing)
+            how = (
+                # pull images has no cluster, so it cannot fetch what the user's values add
+                "some may come from spec.cilium_values; run this create online once"
+                if ctx.cluster is not None and ctx.cluster.spec.cilium_values
+                else f"run tkctl pull images --k8s {k8s} online"
+            )
             raise ImagesError(
-                f"TK_OFFLINE=1: {len(missing)} images are missing from {where}; "
-                f"run tkctl pull images --k8s {k8s} online:\n{listed}"
+                f"TK_OFFLINE=1: {len(missing)} images are missing from {where}; {how}:\n{listed}"
             )
         for img in missing:
             _pull(ctx, k8s, img)

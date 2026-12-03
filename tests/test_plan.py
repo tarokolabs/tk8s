@@ -747,13 +747,30 @@ def test_cilium_values_land_in_the_spec_and_a_resume_refuses_a_change() -> None:
     assert res(with_cilium_values({"debug.enabled": True}), existing=c).spec.cilium_values == {
         "debug.enabled": True
     }
-    with pytest.raises(
-        PlanError,
-        match=r"cluster\.yaml has cilium_values \{'debug\.enabled': True\}; the definition now "
-        r"says \{\}: delete the cluster to change them",
-    ):
+    refused = (
+        r"cluster demo was created with cilium_values debug\.enabled: true, the definition now "
+        r"says none; rerun with the same -f/--cilium-set, or delete it first: "
+        r"tkctl delete cluster demo"
+    )
+    with pytest.raises(PlanError, match=refused):
         res(with_cilium_values(None), existing=c)
     plain = res(DEMO_USER)
     assert plain.spec.cilium_values is None
-    with pytest.raises(PlanError, match=r"has cilium_values \{\}; the definition now says"):
+    with pytest.raises(
+        PlanError, match=r"created with cilium_values none, the definition now says"
+    ):
         res(with_cilium_values({"debug.enabled": True}), existing=plain)
+    # True == 1 in Python; Helm got true, so 1 is a change
+    with pytest.raises(PlanError, match=r"says debug\.enabled: 1;"):
+        res(with_cilium_values({"debug.enabled": 1}), existing=c)
+
+
+def test_multi_host_resume_refuses_changed_cilium_values() -> None:
+    u = multi_user()
+    u = u.model_copy(update={"spec": u.spec.model_copy(update={"cilium_values": {"a": 1}})})
+    c = resolved(u, lans=MULTI_LANS, operator="op")
+    assert c.spec.cilium_values == {"a": 1}
+    with pytest.raises(
+        PlanError, match=r"created with cilium_values a: 1, the definition now says"
+    ):
+        resolved(multi_user(), lans=MULTI_LANS, operator="op", existing=c)

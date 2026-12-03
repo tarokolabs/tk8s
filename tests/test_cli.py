@@ -1033,3 +1033,5 @@ def test_cilium_set_without_a_file_and_its_usage_errors(capsys: pytest.CaptureFi
     assert rc == 1 and "--cilium-set wants KEY=VALUE, got 'novalue'" in out
     rc, out = run(capsys, "create", "cluster", "--cilium-set", "routingMode=tunnel", "--dry-run")
     assert rc == 1 and "spec.cilium_values: tkctl manages routingMode" in out
+    rc, out = run(capsys, "create", "cluster", "--cilium-set", "a[0].b=1", "--dry-run")
+    assert rc == 1 and "Traceback" not in out and "--cilium-set key 'a[0].b' is not a dotted" in out

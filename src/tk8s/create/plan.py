@@ -512,12 +512,16 @@ def resolve(
             "pass --allow-overlap to force"
         )
     s = u.spec
-    if existing is not None and existing.spec.cilium_values != s.cilium_values:
+    if existing is not None and not cilium_values.same(
+        existing.spec.cilium_values, s.cilium_values
+    ):
         # the values went into cilium install already; a resume re-runs cni only when it did not
         # finish, so a change here would be applied to some clusters and silently dropped on others
         raise PlanError(
-            f"cluster.yaml has cilium_values {existing.spec.cilium_values or {}}; the definition "
-            f"now says {s.cilium_values or {}}: delete the cluster to change them"
+            f"cluster {u.metadata.name} was created with cilium_values "
+            f"{cilium_values.render_all(existing.spec.cilium_values)}, the definition now says "
+            f"{cilium_values.render_all(s.cilium_values)}; rerun with the same -f/--cilium-set, "
+            f"or delete it first: tkctl delete cluster {u.metadata.name}"
         )
     want_routers = (s.network.routers if s.network else None) or 1
     if existing is not None and want_routers != existing.spec.network.routers:

@@ -10,7 +10,17 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 Role = Literal["control-plane", "worker"]
 # multi-host node network: macvlan puts every container on the LAN with a MAC of its own; bridge
@@ -25,9 +35,19 @@ RANGE = r"^[0-9.]+(-[0-9.]+)?(, *[0-9.]+(-[0-9.]+)?)*$"  # A-B or A [,C-D...]; B
 # a Helm value path for the user's own Cilium settings: dotted names only, no [index] and no
 # escaped dots (annotation keys with dots cannot be written; a known limit)
 CILIUM_KEY = r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$"
-# the values keep the type YAML gave them: bool and int go to Helm as --set, str as --set-string.
-# No float: 1.20 would come out as 1.2, so a version-like value has to be quoted
-CiliumValues = dict[str, str | int | bool]
+# the values keep the type YAML gave them: bool and int go to Helm as --set, str as --set-string
+# (strict: no "1" -> 1, no 1.0 -> 1). No float: 1.20 would come out as 1.2, so a version-like
+# value has to be quoted
+CiliumValues = dict[str, StrictStr | StrictInt | StrictBool]
+
+
+def check_cilium_values_raw(v: Any) -> Any:
+    """Before typing: a float gets the message that says how to write it instead."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if isinstance(x, float):
+                raise ValueError(f'cilium_values {k}: {x} is a float; quote it, e.g. "{x}"')
+    return v
 
 
 def check_cilium_values(v: CiliumValues | None) -> CiliumValues | None:
@@ -93,6 +113,11 @@ class UserSpec(Strict):
     nodes: list[NodeGroup]
     hosts: list[UserHost] | None = None  # present: a multi-host cluster
     cilium_values: CiliumValues | None = None  # extra Cilium Helm values, tkctl's own protected
+
+    @field_validator("cilium_values", mode="before")
+    @classmethod
+    def _cilium_values_raw(cls, v: Any) -> Any:
+        return check_cilium_values_raw(v)
 
     @field_validator("cilium_values")
     @classmethod
@@ -209,6 +234,11 @@ class Spec(Strict):
     nodes: list[Node] = Field(min_length=1)
     hosts: list[Host] | None = None  # present: a multi-host cluster
     cilium_values: CiliumValues | None = None  # the user's own Cilium Helm values, as written
+
+    @field_validator("cilium_values", mode="before")
+    @classmethod
+    def _cilium_values_raw(cls, v: Any) -> Any:
+        return check_cilium_values_raw(v)
 
     @field_validator("cilium_values")
     @classmethod

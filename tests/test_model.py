@@ -342,8 +342,11 @@ def test_cilium_values_keep_their_yaml_types() -> None:
 
 
 def test_cilium_values_reject_floats_and_odd_keys() -> None:
-    with pytest.raises(model.ClusterFileError, match=r"cilium_values\.image\.tag"):
+    with pytest.raises(model.ClusterFileError, match=r"image\.tag.*1\.2 is a float.*quote it"):
         model.load_text(CILIUM_VALUES.replace("operator.replicas: 1", "image.tag: 1.20"))
+    # pydantic would take 1.0 as the int 1 in lax mode; the user meant a number with a point
+    with pytest.raises(model.ClusterFileError, match=r"image\.tag.*1\.0 is a float"):
+        model.load_text(CILIUM_VALUES.replace("operator.replicas: 1", "image.tag: 1.0"))
     with pytest.raises(model.ClusterFileError, match=r"a\[0\]\.b"):
         model.load_text(CILIUM_VALUES.replace("operator.replicas: 1", '"a[0].b": 1'))
 

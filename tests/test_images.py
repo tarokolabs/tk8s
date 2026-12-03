@@ -485,6 +485,21 @@ def test_dry_run_carries_the_clusters_cilium_values_when_there_is_a_cluster(
     assert dry[-3:] == ["--set", "spire.enabled=true", "--dry-run"]
 
 
+def test_offline_with_user_values_says_the_first_create_must_be_online(
+    ctx: Context, host: FakeHost
+) -> None:
+    sources(host)
+    ctx.options.offline = True
+    c = ctx.require_cluster()
+    spec = c.spec.model_copy(update={"cilium_values": {"spire.enabled": True}})
+    ctx.cluster = c.model_copy(update={"spec": spec})
+    host.responses[("podman", "image", "exists", ctx.versions.verify_alpine)] = MISSING
+    with pytest.raises(
+        images.ImagesError, match=r"spec\.cilium_values; run this create online once:\n  "
+    ):
+        images.ensure(ctx, K8S, cli=False)
+
+
 def test_dry_run_without_a_cluster_carries_no_user_values(ctx: Context, host: FakeHost) -> None:
     """tkctl pull images has no cluster: the store gets tkctl's own list."""
     sources(host)

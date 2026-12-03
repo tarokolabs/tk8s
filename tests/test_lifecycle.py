@@ -996,7 +996,7 @@ def test_stop_of_a_bridge_cluster_waits_for_the_route_units_too(
 
 def test_describe_lists_the_clusters_own_cilium_values(ctx: Context, host: FakeHost) -> None:
     c = ctx.require_cluster()
-    values = {"hubble.metrics.enabled": "{dns,drop}", "debug.enabled": True, "operator.replicas": 1}
+    values = {"hubble.metrics.enabled": "{dns,drop}", "debug.enabled": True, "x": "中", "n": 1}
     ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"cilium_values": values})})
     lifecycle.describe(ctx, on_disk(ctx, host), None)
     out = "\n".join(host.lines)
@@ -1005,7 +1005,8 @@ def test_describe_lists_the_clusters_own_cilium_values(ctx: Context, host: FakeH
         "Cilium values:\n"
         "  debug.enabled: true\n"
         '  hubble.metrics.enabled: "{dns,drop}"\n'
-        "  operator.replicas: 1\n"
+        "  n: 1\n"
+        '  x: "中"\n'
         "Network:" in out
     )
 
