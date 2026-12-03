@@ -1,5 +1,5 @@
 [plan] resolve cluster.yaml: defaults, subnet, node names
-  cluster bridge: 3 control planes + 2 workers, K8s 1.37.2, subnet 172.24.0.0/24
+  cluster bridge: 3 control planes + 2 workers, K8s 1.37.3, subnet 172.24.0.0/24
   host a: eth0 nodes 172.24.0.0/24 router 172.24.0.253 (this host)
   host b: eth0 nodes 172.25.0.0/24 router 172.25.0.253
   host c: eth0 nodes 172.26.0.0/24 router 172.26.0.253
@@ -11,7 +11,7 @@ kind: Cluster
 metadata:
   name: bridge
 spec:
-  kubernetes: "1.37.2"
+  kubernetes: "1.37.3"
   cni: cilium
   datapath: auto
   gvisor: false
@@ -102,7 +102,7 @@ kind: Cluster
 metadata:
   name: bridge
 spec:
-  kubernetes: "1.37.2"
+  kubernetes: "1.37.3"
   cni: cilium
   datapath: auto
   gvisor: false
@@ -193,7 +193,7 @@ kind: Cluster
 metadata:
   name: bridge
 spec:
-  kubernetes: "1.37.2"
+  kubernetes: "1.37.3"
   cni: cilium
   datapath: auto
   gvisor: false
@@ -387,7 +387,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-router-1
-Image=ghcr.io/tarokolabs/tk8s/router:2026.10.29-0020
+Image=ghcr.io/tarokolabs/tk8s/router:2026.12.03-0022
 # The container's hostname must be the one config.boot sets: VyOS runs sudo at every commit and a
 # hostname it cannot resolve stalls the boot for minutes.
 HostName=bridge-router-1
@@ -469,7 +469,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-control-plane-1
-Image=ghcr.io/tarokolabs/tk8s/node:v1.37.2
+Image=ghcr.io/tarokolabs/tk8s/node:v1.37.3
 HostName=bridge-control-plane-1
 Network=bridge.network
 IP=172.24.0.1
@@ -489,7 +489,7 @@ Volume=bridge-control-plane-1-usr-local-bin:/usr/local/bin
 # The host's shared image store for this Kubernetes version (images:ensure fills it). CRI-O
 # reads it as an additional image store, so nothing a create needs is pulled; read-only
 # because one writer per store is the rule. Podman mounts it after the /var volume (deeper path).
-Volume=<TMP>/images/1.37.2:/var/lib/containers/shared:ro
+Volume=<TMP>/images/1.37.3:/var/lib/containers/shared:ro
 Volume=<TMP>/clusters/bridge:/opt/taroko
 Volume=<TMP>/wulin:/opt/taroko/wulin
 Volume=<TMP>/clusters/bridge/nodes/bridge-control-plane-1/meminfo:/proc/meminfo:ro
@@ -553,7 +553,7 @@ After=bridge-control-plane-1.service
 
 [Container]
 ContainerName=bridge-worker-1
-Image=ghcr.io/tarokolabs/tk8s/node:v1.37.2
+Image=ghcr.io/tarokolabs/tk8s/node:v1.37.3
 HostName=bridge-worker-1
 Network=bridge.network
 IP=172.24.0.2
@@ -573,7 +573,7 @@ Volume=bridge-worker-1-usr-local-bin:/usr/local/bin
 # The host's shared image store for this Kubernetes version (images:ensure fills it). CRI-O
 # reads it as an additional image store, so nothing a create needs is pulled; read-only
 # because one writer per store is the rule. Podman mounts it after the /var volume (deeper path).
-Volume=<TMP>/images/1.37.2:/var/lib/containers/shared:ro
+Volume=<TMP>/images/1.37.3:/var/lib/containers/shared:ro
 Volume=<TMP>/clusters/bridge:/opt/taroko
 Volume=<TMP>/wulin:/opt/taroko/wulin
 Volume=<TMP>/clusters/bridge/nodes/bridge-worker-1/meminfo:/proc/meminfo:ro
@@ -790,7 +790,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-router-2
-Image=ghcr.io/tarokolabs/tk8s/router:2026.10.29-0020
+Image=ghcr.io/tarokolabs/tk8s/router:2026.12.03-0022
 # The container's hostname must be the one config.boot sets: VyOS runs sudo at every commit and a
 # hostname it cannot resolve stalls the boot for minutes.
 HostName=bridge-router-2
@@ -872,7 +872,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-control-plane-2
-Image=ghcr.io/tarokolabs/tk8s/node:v1.37.2
+Image=ghcr.io/tarokolabs/tk8s/node:v1.37.3
 HostName=bridge-control-plane-2
 Network=bridge.network
 IP=172.25.0.1
@@ -892,7 +892,7 @@ Volume=bridge-control-plane-2-usr-local-bin:/usr/local/bin
 # The host's shared image store for this Kubernetes version (images:ensure fills it). CRI-O
 # reads it as an additional image store, so nothing a create needs is pulled; read-only
 # because one writer per store is the rule. Podman mounts it after the /var volume (deeper path).
-Volume=<TMP>/images/1.37.2:/var/lib/containers/shared:ro
+Volume=<TMP>/images/1.37.3:/var/lib/containers/shared:ro
 Volume=<TMP>/clusters/bridge:/opt/taroko
 Volume=<TMP>/wulin:/opt/taroko/wulin
 Volume=<TMP>/clusters/bridge/nodes/bridge-control-plane-2/meminfo:/proc/meminfo:ro
@@ -955,7 +955,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-worker-2
-Image=ghcr.io/tarokolabs/tk8s/node:v1.37.2
+Image=ghcr.io/tarokolabs/tk8s/node:v1.37.3
 HostName=bridge-worker-2
 Network=bridge.network
 IP=172.25.0.2
@@ -975,7 +975,7 @@ Volume=bridge-worker-2-usr-local-bin:/usr/local/bin
 # The host's shared image store for this Kubernetes version (images:ensure fills it). CRI-O
 # reads it as an additional image store, so nothing a create needs is pulled; read-only
 # because one writer per store is the rule. Podman mounts it after the /var volume (deeper path).
-Volume=<TMP>/images/1.37.2:/var/lib/containers/shared:ro
+Volume=<TMP>/images/1.37.3:/var/lib/containers/shared:ro
 Volume=<TMP>/clusters/bridge:/opt/taroko
 Volume=<TMP>/wulin:/opt/taroko/wulin
 Volume=<TMP>/clusters/bridge/nodes/bridge-worker-2/meminfo:/proc/meminfo:ro
@@ -1192,7 +1192,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-router-3
-Image=ghcr.io/tarokolabs/tk8s/router:2026.10.29-0020
+Image=ghcr.io/tarokolabs/tk8s/router:2026.12.03-0022
 # The container's hostname must be the one config.boot sets: VyOS runs sudo at every commit and a
 # hostname it cannot resolve stalls the boot for minutes.
 HostName=bridge-router-3
@@ -1274,7 +1274,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-control-plane-3
-Image=ghcr.io/tarokolabs/tk8s/node:v1.37.2
+Image=ghcr.io/tarokolabs/tk8s/node:v1.37.3
 HostName=bridge-control-plane-3
 Network=bridge.network
 IP=172.26.0.1
@@ -1294,7 +1294,7 @@ Volume=bridge-control-plane-3-usr-local-bin:/usr/local/bin
 # The host's shared image store for this Kubernetes version (images:ensure fills it). CRI-O
 # reads it as an additional image store, so nothing a create needs is pulled; read-only
 # because one writer per store is the rule. Podman mounts it after the /var volume (deeper path).
-Volume=<TMP>/images/1.37.2:/var/lib/containers/shared:ro
+Volume=<TMP>/images/1.37.3:/var/lib/containers/shared:ro
 Volume=<TMP>/clusters/bridge:/opt/taroko
 Volume=<TMP>/wulin:/opt/taroko/wulin
 Volume=<TMP>/clusters/bridge/nodes/bridge-control-plane-3/meminfo:/proc/meminfo:ro
@@ -1422,7 +1422,7 @@ nodeRegistration:
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: ClusterConfiguration
 clusterName: bridge
-kubernetesVersion: 1.37.2
+kubernetesVersion: 1.37.3
 controlPlaneEndpoint: "api.bridge.k8s:6443"
 networking:
   dnsDomain: bridge.k8s

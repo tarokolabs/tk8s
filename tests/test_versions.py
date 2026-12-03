@@ -8,7 +8,7 @@ HOME = Path(__file__).resolve().parents[1]
 
 def test_real_versions_yaml_loads_and_pins_everything() -> None:
     v = versions.load(HOME / "versions.yaml")
-    assert v.kubernetes.default == "1.37.2" and v.kubernetes.previous == "1.36.6"
+    assert v.kubernetes.default == "1.37.3" and v.kubernetes.previous == "1.36.7"
     for k in (
         "cni_plugins",
         "cilium_cli",
@@ -26,14 +26,14 @@ def test_real_versions_yaml_loads_and_pins_everything() -> None:
 
 def test_crio_table_covers_both_supported_minors() -> None:
     v = versions.load(HOME / "versions.yaml")
-    assert v.crio_for(v.kubernetes.default) == "v1.37.2"
-    assert v.crio_for(v.kubernetes.previous) == "v1.36.7"
+    assert v.crio_for(v.kubernetes.default) == "v1.37.5"
+    assert v.crio_for(v.kubernetes.previous) == "v1.36.10"
     assert v.crio_for("1.35.5") is None
 
 
 def test_uv_is_pinned() -> None:
     v = versions.load(HOME / "versions.yaml")
-    assert v.uv == "0.13.6"
+    assert v.uv == "0.13.12"
 
 
 def test_vyos_is_pinned_by_build_and_checksum_and_haproxy_is_gone() -> None:

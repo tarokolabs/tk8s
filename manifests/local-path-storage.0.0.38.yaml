@@ -1,9 +1,9 @@
-# local-path-provisioner v0.0.37, upstream deploy/local-path-storage.yaml with three platform edits:
+# local-path-provisioner v0.0.38, upstream deploy/local-path-storage.yaml with three platform edits:
 #   1. StorageClass volumeBindingMode: Immediate (a PVC binds as soon as it is created, no pod needed)
 #   2. ConfigMap sharedFileSystemPath=/opt/taroko/storage (a node's /opt/taroko is the host's
 #      clusters/<name>, so PV data lands on the host side)
 #   3. the helper image pinned to versions.yaml verify_busybox
-# Vendored by scripts/vendor-manifests.sh from https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.37/deploy/local-path-storage.yaml ; do not edit, rerun the script after a bump.
+# Vendored by scripts/vendor-manifests.sh from https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.38/deploy/local-path-storage.yaml ; do not edit, rerun the script after a bump.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -94,7 +94,7 @@ spec:
       serviceAccountName: local-path-provisioner-service-account
       containers:
         - name: local-path-provisioner
-          image: docker.io/rancher/local-path-provisioner:v0.0.37
+          image: docker.io/rancher/local-path-provisioner:v0.0.38
           imagePullPolicy: IfNotPresent
           command:
             - local-path-provisioner

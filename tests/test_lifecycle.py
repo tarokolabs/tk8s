@@ -61,7 +61,7 @@ def test_list_shows_every_cluster_and_its_state(ctx: Context, host: FakeHost) ->
     out = "\n".join(host.lines)
     header = ["NAME", "NODES", "K8S", "DATAPATH", "STATE", "HOSTS", "MESH", "SUBNET"]
     assert out.splitlines()[0].split() == header
-    assert "demo         1+2     1.37.2   auto      Creating  -      -    172.22.0.0/24" in out
+    assert "demo         1+2     1.37.3   auto      Creating  -      -    172.22.0.0/24" in out
     assert "broken       " in out and "cluster.yaml" in out  # an unreadable file hides nothing
 
 
@@ -88,7 +88,7 @@ def test_describe_sections(ctx: Context, host: FakeHost) -> None:
     for s in (
         "Name:        demo",
         "State:       Creating",
-        "Kubernetes:  1.37.2   cni: cilium   datapath: auto   gvisor: false",
+        "Kubernetes:  1.37.3   cni: cilium   datapath: auto   gvisor: false",
         "router 172.22.0.253",
         "Nodes:",
         "  demo-worker-1 ",
@@ -191,8 +191,8 @@ def test_start_waits_for_fresh_ready_heartbeats(ctx: Context, host: FakeHost) ->
     host.responses[("kubectl", "get", "nodes", "-o")] = [Result(0, stale, ""), Result(0, fresh, "")]
     host.responses[("kubectl", "get", "nodes", "--no-headers")] = Result(
         0,
-        "demo-control-plane-1 Ready control-plane 1d v1.37.2\n"
-        "demo-worker-1 Ready <none> 1d v1.37.2\n",
+        "demo-control-plane-1 Ready control-plane 1d v1.37.3\n"
+        "demo-worker-1 Ready <none> 1d v1.37.3\n",
         "",
     )
     units.run(ctx)  # a created cluster has its node files on the host
@@ -552,12 +552,12 @@ def test_get_clusters_shows_the_host_count_and_managed_from(
     out = "\n".join(line for line in hosts["a"].lines if not line.startswith("  $"))
     header = out.splitlines()[0].split()
     assert header == ["NAME", "NODES", "K8S", "DATAPATH", "STATE", "HOSTS", "MESH", "SUBNET"]
-    assert "demo         3+2     1.37.2   auto      Creating  3      -    192.168.1.0/24" in out
+    assert "demo         3+2     1.37.3   auto      Creating  3      -    192.168.1.0/24" in out
     hosts["a"].responses[("hostname",)] = Result(0, "pve-b\n", "")
     hosts["a"].lines.clear()
     lifecycle.list_clusters(ctx)
     out = "\n".join(hosts["a"].lines)
-    row = "demo         3+2     1.37.2   auto      managed   3      -    192.168.1.0/24"
+    row = "demo         3+2     1.37.3   auto      managed   3      -    192.168.1.0/24"
     assert f"{row} from op" in out
 
 
@@ -565,7 +565,7 @@ def test_single_host_list_prints_a_dash_for_hosts(ctx: Context, host: FakeHost) 
     on_disk(ctx, host)
     lifecycle.list_clusters(ctx)
     assert (
-        "demo         1+2     1.37.2   auto      Creating  -      -    172.22.0.0/24"
+        "demo         1+2     1.37.3   auto      Creating  -      -    172.22.0.0/24"
         in "\n".join(host.lines)
     )
 
@@ -667,7 +667,7 @@ def test_get_clusters_judges_a_multi_host_cluster_by_every_host(
     hosts["b"].active.add("demo.target")  # the operator's own target is down
     lifecycle.list_clusters(ctx)
     assert (
-        "demo         3+2     1.37.2   auto      Degraded  3      -    192.168.1.0/24"
+        "demo         3+2     1.37.3   auto      Degraded  3      -    192.168.1.0/24"
         in "\n".join(hosts["a"].lines)
     )
 
@@ -810,7 +810,7 @@ def test_get_clusters_lists_mesh_peers(ctx: Context, host: FakeHost) -> None:
     lifecycle.list_clusters(ctx)
     out = "\n".join(host.lines)
     assert (
-        "demo         1+2     1.37.2   auto      Stopped   -      other, third 172.22.0.0/24" in out
+        "demo         1+2     1.37.3   auto      Stopped   -      other, third 172.22.0.0/24" in out
     )
 
 

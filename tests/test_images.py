@@ -10,7 +10,7 @@ from tk8s.create import images as images_phase
 from tk8s.host import FakeHost, Result
 from tk8s.phases import Context, Runner
 
-K8S = "1.37.2"
+K8S = "1.37.3"
 NODE = f"ghcr.io/tarokolabs/tk8s/node:v{K8S}"
 KUBEADM_LIST = (
     f"registry.k8s.io/kube-apiserver:v{K8S}\nregistry.k8s.io/kube-controller-manager:v{K8S}\n"
@@ -57,7 +57,7 @@ def test_wanted_is_derived_sorted_and_unique(ctx: Context, host: FakeHost) -> No
     assert f"registry.k8s.io/kube-apiserver:v{K8S}" in w
     assert "quay.io/cilium/cilium:v1.20.4@sha256:aaaa" in w
     assert "registry.k8s.io/metrics-server/metrics-server:v0.9.1" in w
-    assert "docker.io/rancher/local-path-provisioner:v0.0.37" in w
+    assert "docker.io/rancher/local-path-provisioner:v0.0.38" in w
     assert "haproxy" not in " ".join(w) and ctx.versions.verify_alpine in w
     kube = next(c for c in host.calls if c.argv[:2] == ["podman", "run"])
     assert kube.argv[-3:] == ["list", "--kubernetes-version", f"v{K8S}"] and kube.sudo
@@ -172,7 +172,7 @@ def test_node_image_pull_build_refresh_offline(ctx: Context, host: FakeHost) -> 
         "--build-arg",
         f"VER={K8S}",
         "--build-arg",
-        "CRIO=v1.37.2",
+        "CRIO=v1.37.5",
         "--force-rm",
         "-t",
         NODE,
