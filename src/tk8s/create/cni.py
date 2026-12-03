@@ -11,7 +11,7 @@ import yaml
 
 from .. import hosts, images, model
 from ..phases import Context, Phase, PhaseFailed, wait_for
-from . import units
+from . import cilium_values, units
 from .kubeadm import kubectl, kubectl_env
 
 Datapath = Literal["netkit", "veth"]
@@ -27,10 +27,10 @@ def resolve_datapath(ctx: Context) -> Datapath:
     return "netkit" if oldest >= (6, 8) else "veth"
 
 
-def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[str]:
-    c, v = ctx.require_cluster(), ctx.versions
-    chart = ctx.paths.home / "manifests" / f"cilium-{v.cilium}"
-    settings = [
+def tkctl_settings(ctx: Context, datapath: Datapath) -> list[str]:
+    """tkctl's own Cilium values, key=value; every key is in cilium_values.PROTECTED."""
+    c = ctx.require_cluster()
+    return [
         f"bpf.datapathMode={datapath}",
         "cgroup.autoMount.enabled=false",
         "cgroup.hostRoot=/sys/fs/cgroup",
@@ -74,10 +74,16 @@ def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[s
         # ready, "name resolver error: produced zero addresses")
         f"hubble.peerService.clusterDomain={c.domain}",
     ]
+
+
+def cilium_install_argv(ctx: Context, action: str, datapath: Datapath) -> list[str]:
+    c, v = ctx.require_cluster(), ctx.versions
+    chart = ctx.paths.home / "manifests" / f"cilium-{v.cilium}"
     argv = ["cilium", action, "--version", v.cilium, "--chart-directory", str(chart)]
-    for s in settings:
+    for s in tkctl_settings(ctx, datapath):
         argv += ["--set", s]
-    return argv
+    # the user's own values last (none of them may name a key above: plan refuses those)
+    return argv + cilium_values.set_args(c.spec.cilium_values)
 
 
 MESH_SERVICE = {
