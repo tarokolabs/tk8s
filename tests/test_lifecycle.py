@@ -127,8 +127,23 @@ def test_describe_running_cluster_asks_kubectl_with_the_cluster_kubeconfig(
     c = on_disk(ctx, host)
     host.active.add("demo.target")
     r = host.responses
-    r[("kubectl", "--request-timeout=5s", "-n", "kube-system", "get", "deploy")] = Result(
-        0, "registry.k8s.io/metrics-server/metrics-server:v0.9.1", ""
+    r[
+        ("kubectl", "--request-timeout=5s", "-n", "kube-system", "get", "deploy", "metrics-server")
+    ] = Result(0, "registry.k8s.io/metrics-server/metrics-server:v0.9.1", "")
+    svc = (
+        "kubectl",
+        "--request-timeout=5s",
+        "-n",
+        "kube-system",
+        "get",
+        "svc",
+        "cilium-ingress",
+        "-o",
+    )
+    r[(*svc, "jsonpath={.metadata.name}")] = Result(0, "cilium-ingress", "")
+    r[(*svc, "jsonpath={.status.loadBalancer.ingress[0].ip}")] = Result(0, "172.22.0.201", "")
+    r[("kubectl", "--request-timeout=5s", "-n", "kube-system", "get", "deploy", "hubble-ui")] = (
+        Result(0, "hubble-ui", "")
     )
     r[("kubectl", "--request-timeout=5s", "-n", "local-path-storage")] = Result(1, "", "nope")
     r[("kubectl", "--request-timeout=5s", "get", "runtimeclass")] = Result(1, "", "nope")
@@ -140,9 +155,53 @@ def test_describe_running_cluster_asks_kubectl_with_the_cluster_kubeconfig(
     assert "State:       Running" in out
     assert "  metrics-server  v0.9.1" in out and "  local-path      not installed" in out
     assert "  runtimeclass    none" in out and "Paths:" in out  # a failing kubectl never aborts
+    assert (
+        "  ingress         172.22.0.201  (IngressClass cilium, default; "
+        "one address shared by every Ingress)" in out
+    )
+    assert "  hubble-ui       cilium hubble ui  -> http://localhost:12000" in out
     assert "ip route add 172.22.0.0/24 via 192.168.1.230" in out
     kube = [k for k in host.calls if k.argv[0] == "kubectl"]
     assert kube and all(k.env == {"KUBECONFIG": str(ctx.state_dir / "kubeconfig")} for k in kube)
+
+
+def test_describe_addons_on_a_cluster_from_before_ingress_and_hubble(
+    ctx: Context, host: FakeHost
+) -> None:
+    """A cluster built before this version has no cilium-ingress Service and no hubble-ui; one
+    whose Service exists but holds no address yet is pending, not broken."""
+    c = ctx.require_cluster()
+    assert c.status is not None
+    ctx.cluster = c.model_copy(update={"status": c.status.model_copy(update={"phase": "Ready"})})
+    c = on_disk(ctx, host)
+    host.active.add("demo.target")
+    r = host.responses
+    r[("kubectl", "--request-timeout=5s")] = Result(1, "", "NotFound")  # every addon ask fails
+    r[("ip", "-4", "route", "get")] = Result(
+        0, "1.1.1.1 via 192.168.1.1 dev eth0 src 1.2.3.4\n", ""
+    )
+    lifecycle.describe(ctx, c, None)
+    out = "\n".join(host.lines)
+    assert "  ingress         not installed" in out and "  hubble-ui       not installed" in out
+    host.lines.clear()
+    svc = (
+        "kubectl",
+        "--request-timeout=5s",
+        "-n",
+        "kube-system",
+        "get",
+        "svc",
+        "cilium-ingress",
+        "-o",
+    )
+    host.responses = {
+        (*svc, "jsonpath={.metadata.name}"): Result(0, "cilium-ingress", ""),
+        (*svc, "jsonpath={.status.loadBalancer.ingress[0].ip}"): Result(0, "", ""),
+        **r,
+    }
+    lifecycle.describe(ctx, c, None)
+    out = "\n".join(host.lines)
+    assert "  ingress         pending\n" in out
 
 
 def test_describe_shows_what_create_recorded(ctx: Context, host: FakeHost) -> None:
