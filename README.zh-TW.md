@@ -100,7 +100,7 @@ kubeadm            initialise the first control plane and join the others
   kubeconfig         hand the host a kubeconfig that points at the router (proxy) or the VIP (bgp)
   join               join the other control planes and the workers
 cni                install the CNI and wait for the nodes
-  install            install the CNI (cilium: kube-proxy replacement, LB-IPAM, Gateway API)
+  install            install the CNI (cilium: kube-proxy replacement, LB-IPAM, Gateway API, Ingress, Hubble)
   nodes-ready        wait for every node to be Ready
   host-routes        route each node's pod CIDR from the host straight to that node
 addons             RuntimeClass, gVisor, metrics-server, local-path
