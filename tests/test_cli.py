@@ -1124,17 +1124,104 @@ def test_a_failed_create_says_a_rerun_resumes(
     )
 
 
-def test_a_failure_that_is_not_a_wait_gets_no_rerun_hint(
+def test_resume_hint_names_the_phase_that_failed() -> None:
+    from tk8s.verbs import resume_hint
+
+    assert resume_hint("cni/install", dry_run=False) == (
+        "failed at [cni/install]; rerun the same command to resume from there "
+        "(finished phases are skipped)"
+    )
+    # preflight and plan build nothing yet, a dry run builds nothing at all, and a failure
+    # outside every phase (an unknown --phase) has nothing to resume
+    for at, dry in (("preflight", False), ("plan", False), ("cni/install", True), (None, False)):
+        assert resume_hint(at, dry_run=dry) is None
+    assert resume_hint("kubeadm/join", dry_run=False, interrupted=True) == (
+        "interrupted in [kubeadm/join]; rerun the same command to resume from there "
+        "(finished phases are skipped)"
+    )
+
+
+def test_a_failure_in_a_phase_ends_with_the_resume_hint(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A preflight refusal or a typo in --phase fails the same way on a rerun."""
+    from tk8s import phases, verbs
+    from tk8s.phases import PhaseFailed
+
+    def boom(self: phases.Runner, ctx: object) -> None:
+        self.failed_at = "addons/metrics-server"
+        raise PhaseFailed("[addons/metrics-server] failed: kubectl apply exited 1: refused")
+
+    monkeypatch.setattr(phases.Runner, "run", boom)
+    monkeypatch.setattr(
+        verbs, "resume_hint", lambda at, dry_run, interrupted=False: f"hint for {at}"
+    )
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 1
+    assert out.endswith("exited 1: refused\nhint for addons/metrics-server\n")
+
+
+def test_a_preflight_failure_gets_no_rerun_hint(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preflight refusal fails the same way on a rerun."""
     from tk8s import phases
     from tk8s.phases import PhaseFailed
 
-    def boom(self: object, ctx: object) -> None:
+    def boom(self: phases.Runner, ctx: object) -> None:
+        self.failed_at = "preflight"
         raise PhaseFailed("[preflight] node needs 8 CPUs, the host has 4")
 
     monkeypatch.setattr(phases.Runner, "run", boom)
     rc, out = run(capsys, "create", "cluster", "--dry-run")
     assert rc == 1 and "the host has 4" in out
     assert "rerun" not in out and "TK_WAIT_SCALE" not in out
+
+
+def test_a_wait_timeout_prints_its_own_hint_only(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tk8s import phases, verbs
+    from tk8s.phases import WaitTimeout
+
+    def boom(self: phases.Runner, ctx: object) -> None:
+        self.failed_at = "cni/install"
+        raise WaitTimeout("[cni/install] cilium did not become ready within 10 minutes")
+
+    monkeypatch.setattr(phases.Runner, "run", boom)
+    monkeypatch.setattr(verbs, "resume_hint", lambda at, dry_run, interrupted=False: "OTHER")
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 1 and "TK_WAIT_SCALE=3" in out and "OTHER" not in out
+
+
+def test_ran_but_not_done_gets_no_rerun_hint(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A phase that ran and still is not done is a bug: a rerun does the same."""
+    from tk8s import phases, verbs
+    from tk8s.phases import NotDone
+
+    def boom(self: phases.Runner, ctx: object) -> None:
+        self.failed_at = "units"
+        raise NotDone("[units] ran but is not done")
+
+    monkeypatch.setattr(phases.Runner, "run", boom)
+    monkeypatch.setattr(verbs, "resume_hint", lambda at, dry_run, interrupted=False: "HINT")
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 1 and "HINT" not in out
+
+
+def test_an_interrupted_create_says_a_rerun_resumes(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tk8s import phases, verbs
+
+    def boom(self: phases.Runner, ctx: object) -> None:
+        self.failed_at = "images"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(phases.Runner, "run", boom)
+    monkeypatch.setattr(
+        verbs, "resume_hint", lambda at, dry_run, interrupted=False: f"{interrupted} {at}"
+    )
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 130 and out.endswith("tkctl: interrupted\nTrue images\n")

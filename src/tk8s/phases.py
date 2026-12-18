@@ -45,6 +45,10 @@ class PhaseFailed(Exception):
     pass
 
 
+class NotDone(PhaseFailed):
+    """A phase ran and still is not done: a bug, which a rerun repeats."""
+
+
 class WaitTimeout(PhaseFailed):
     """Something did not become ready within its limit: a rerun resumes, and a slow machine can
     stretch the limits (create says how)."""
@@ -150,27 +154,35 @@ class Runner:
     only: str | None = None
     skip: set[str] = field(default_factory=set)
     record: bool = True  # status.completed is create's record; delete and node verbs leave it alone
+    failed_at: str | None = field(default=None, init=False)  # the phase a failed run stopped in
 
     def run(self, ctx: Context) -> None:
         for full, phase in self._selected():
-            if full in self.skip or full.split("/")[0] in self.skip:
-                ctx.say(f"[{full}] skipped")
-                continue
             try:
-                if phase.done is not None and phase.done(ctx):
-                    ctx.say(f"[{full}] already done")
-                    continue
-                ctx.say(f"[{full}] {phase.summary}")
-                phase.run(ctx)
-                if ctx.options.dry_run:
-                    ctx.say("")  # keep the file blocks apart from the next phase line
-                    continue
-                if phase.done is not None and not phase.done(ctx):
-                    raise PhaseFailed(f"[{full}] ran but is not done")
-            except HostError as err:
-                raise PhaseFailed(f"[{full}] failed: {err}") from err
-            if self.record:
-                self._record(ctx, full)
+                self._one(ctx, full, phase)
+            except BaseException:
+                self.failed_at = full
+                raise
+
+    def _one(self, ctx: Context, full: str, phase: Phase) -> None:
+        if full in self.skip or full.split("/")[0] in self.skip:
+            ctx.say(f"[{full}] skipped")
+            return
+        try:
+            if phase.done is not None and phase.done(ctx):
+                ctx.say(f"[{full}] already done")
+                return
+            ctx.say(f"[{full}] {phase.summary}")
+            phase.run(ctx)
+            if ctx.options.dry_run:
+                ctx.say("")  # keep the file blocks apart from the next phase line
+                return
+            if phase.done is not None and not phase.done(ctx):
+                raise NotDone(f"[{full}] ran but is not done")
+        except HostError as err:
+            raise PhaseFailed(f"[{full}] failed: {err}") from err
+        if self.record:
+            self._record(ctx, full)
 
     def _selected(self) -> list[tuple[str, Phase]]:
         leaves = [leaf for p in self.phases for leaf in p.leaves()]

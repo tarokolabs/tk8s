@@ -90,6 +90,47 @@ def test_host_failure_becomes_a_phase_failure_with_rerun_hint(tmp_path: Path) ->
     assert "[x] failed: podman pull i exited 125: manifest unknown" in str(e.value)
 
 
+def test_the_runner_remembers_which_phase_failed(tmp_path: Path) -> None:
+    ctx, _ = make_ctx(tmp_path)
+    a, _ = counter_phase("a", 1)
+
+    def fail(c: Context) -> None:
+        raise ValueError("cilium install exited 1")
+
+    b = Phase("b", "b", lambda c: False, fail)
+    runner = Runner([a, b])
+    with pytest.raises(ValueError):
+        runner.run(ctx)
+    assert runner.failed_at == "b"
+    ok = Runner([a])
+    ok.run(ctx)
+    assert ok.failed_at is None
+
+
+def test_an_interrupt_is_recorded_too_and_a_skipped_or_done_phase_is_not(tmp_path: Path) -> None:
+    ctx, _ = make_ctx(tmp_path)
+    done, _ = counter_phase("done", 0)
+    skipped, _ = counter_phase("skipped", 1)
+
+    def stop(c: Context) -> None:
+        raise KeyboardInterrupt
+
+    c = Phase("c", "c", lambda c: False, stop)
+    runner = Runner([done, skipped, c], skip={"skipped"})
+    with pytest.raises(KeyboardInterrupt):
+        runner.run(ctx)
+    assert runner.failed_at == "c"
+
+
+def test_ran_but_not_done_is_its_own_failure(tmp_path: Path) -> None:
+    from tk8s.phases import NotDone
+
+    ctx, _ = make_ctx(tmp_path)
+    p, _ = counter_phase("p", 2)
+    with pytest.raises(NotDone):
+        Runner([p]).run(ctx)
+
+
 def test_tree_lists_children_indented(tmp_path: Path) -> None:
     r1, _ = counter_phase("render", 1)
     kube = Phase("kubeadm", "init and join", lambda c: False, lambda c: None, children=(r1,))
