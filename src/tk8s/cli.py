@@ -265,8 +265,11 @@ def main(argv: list[str] | None = None) -> int:
         with contextlib.suppress(OSError, ValueError, io.UnsupportedOperation):
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as err:
         print("tkctl: interrupted", file=sys.stderr)
+        hint = getattr(err, "hint", None)  # create: which phase to resume from
+        if hint:
+            print(hint, file=sys.stderr)
         return 130
     except UsageError as err:
         print(f"tkctl: {err}", file=sys.stderr)
@@ -284,6 +287,9 @@ def main(argv: list[str] | None = None) -> int:
         mesh.MeshError,
     ) as err:
         print(f"tkctl: {err}", file=sys.stderr)
+        hint = getattr(err, "hint", None)  # create: which phase to resume from
+        if hint:
+            print(hint, file=sys.stderr)
         return 1
 
 

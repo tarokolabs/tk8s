@@ -80,7 +80,7 @@ tkctl create cluster bare --skip-phases cni,addons    # stop after kubeadm and i
 cluster demo is ready
 ```
 
-One line per `[phase]`, result lines below it. `-v` (anywhere on the command line, `tkctl -v create …`) adds a `$ …` line for every command, which you can paste back to rerun it (the sample above is `-v` output; see what gets written to files with `--dry-run`); `already done` marks a step finished earlier. Rerun the same command after an interruption and the finished steps are skipped while the rest continues; `Status:` in `tkctl describe cluster demo` lists which phases finished when and what comes next.
+One line per `[phase]`, result lines below it. `-v` (anywhere on the command line, `tkctl -v create …`) adds a `$ …` line for every command, which you can paste back to rerun it (the sample above is `-v` output; see what gets written to files with `--dry-run`); `already done` marks a step finished earlier. Rerun the same command after an interruption or a failure and the finished steps are skipped while the rest continues (a failed create ends with `failed at [cni/install]; rerun the same command to resume from there`); `Status:` in `tkctl describe cluster demo` lists which phases finished when and what comes next.
 
 The steps are cut the way kubeadm cuts its phases, and `--phase`, `--skip-phases` and `--list-phases` work the same way:
 

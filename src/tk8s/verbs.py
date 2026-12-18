@@ -26,12 +26,22 @@ from .node import add as node_add
 from .node import common as node_common
 from .node import delete as node_delete
 from .paths import Paths
-from .phases import Context, Options, Runner, WaitTimeout, tk8s_version, tree
+from .phases import Context, NotDone, Options, Runner, WaitTimeout, tk8s_version, tree
 
 HOME = Path(__file__).resolve().parents[2]
 
 
 # ---- create cluster
+
+
+def resume_hint(failed_at: str | None, *, dry_run: bool, interrupted: bool = False) -> str | None:
+    """What to do after a create failed in a phase: rerun it. Not after preflight or plan,
+    which build nothing yet and fail the same way until the cause is fixed, nor after a dry
+    run or a failure outside every phase (an unknown --phase)."""
+    if dry_run or failed_at is None or failed_at in ("preflight", "plan"):
+        return None
+    where = f"interrupted in [{failed_at}]" if interrupted else f"failed at [{failed_at}]"
+    return f"{where}; rerun the same command to resume from there (finished phases are skipped)"
 
 
 def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
@@ -104,13 +114,22 @@ def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
     )
     phases = DRY_RUN_PHASES if a.dry_run else PHASES
     skip = {s for s in a.skip_phases.split(",") if s}
+    runner = Runner(phases, only=a.phase, skip=skip)
     try:
-        Runner(phases, only=a.phase, skip=skip).run(ctx)
+        runner.run(ctx)
     except WaitTimeout as err:
         raise WaitTimeout(
             f"{err}\nrerun the same command to resume from this phase; on a slow machine, "
             "TK_WAIT_SCALE=3 gives every wait three times as long"
         ) from err
+    except NotDone:  # a bug: the rerun would do the same
+        raise
+    except (Exception, KeyboardInterrupt) as err:
+        interrupted = isinstance(err, KeyboardInterrupt)
+        hint = resume_hint(runner.failed_at, dry_run=a.dry_run, interrupted=interrupted)
+        if hint is not None:
+            setattr(err, "hint", hint)  # noqa: B010  # cli prints it after the error
+        raise
     if a.dry_run or a.phase:
         return 0
     c = ctx.require_cluster()
