@@ -1035,3 +1035,53 @@ def test_cilium_set_without_a_file_and_its_usage_errors(capsys: pytest.CaptureFi
     assert rc == 1 and "spec.cilium_values: tkctl manages routingMode" in out
     rc, out = run(capsys, "create", "cluster", "--cilium-set", "a[0].b=1", "--dry-run")
     assert rc == 1 and "Traceback" not in out and "--cilium-set key 'a[0].b' is not a dotted" in out
+
+
+def test_kubeadm_config_flag_lands_in_cluster_yaml_and_merges_over_the_file(
+    capsys: pytest.CaptureFixture[str], data_dir: Path
+) -> None:
+    f = data_dir / "c.yaml"
+    f.write_text(
+        "metadata: {name: fromfile}\nspec:\n  nodes: [{role: control-plane}]\n"
+        "  kubeadm_config:\n    KubeletConfiguration: {maxPods: 100, serializeImagePulls: false}\n"
+    )
+    k = data_dir / "k.yaml"
+    k.write_text(
+        "apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n"
+        "timeouts: {kubernetesAPICall: 10m0s}\n---\nkind: KubeletConfiguration\nmaxPods: 200\n"
+    )
+    rc, out = run(
+        capsys, "create", "cluster", "-f", str(f), "--kubeadm-config", str(k), "--dry-run"
+    )
+    assert rc == 0, out
+    assert "  kubeadm_config:\n" in out
+    assert "      maxPods: 200\n      serializeImagePulls: false\n" in out
+    assert "kubernetesAPICall: 10m0s" in out
+    assert "maxPods: 200" in out.split("init-config.yaml", 1)[1]  # merged into the init config
+
+
+def test_kubeadm_config_flag_usage_errors(
+    capsys: pytest.CaptureFixture[str], data_dir: Path
+) -> None:
+    rc, out = run(capsys, "create", "cluster", "--kubeadm-config", "/nope.yaml", "--dry-run")
+    assert rc == 1 and "--kubeadm-config: file not found: /nope.yaml" in out
+    k = data_dir / "k.yaml"
+    k.write_text("kind: JoinConfiguration\n")
+    rc, out = run(capsys, "create", "cluster", "--kubeadm-config", str(k), "--dry-run")
+    assert rc == 1 and "Traceback" not in out and "JoinConfiguration" in out
+    k.write_text("kind: KubeletConfiguration\ncgroupDriver: cgroupfs\n")
+    rc, out = run(capsys, "create", "cluster", "--kubeadm-config", str(k), "--dry-run")
+    assert rc == 1 and "tkctl manages KubeletConfiguration.cgroupDriver" in out
+
+
+def test_kubeadm_config_flag_over_a_file_is_still_checked(
+    capsys: pytest.CaptureFixture[str], data_dir: Path
+) -> None:
+    f = data_dir / "c.yaml"
+    f.write_text("metadata: {name: fromfile}\nspec:\n  nodes: [{role: control-plane}]\n")
+    k = data_dir / "k.yaml"
+    k.write_text("kind: ClusterConfiguration\napiServer: null\n")
+    rc, out = run(
+        capsys, "create", "cluster", "-f", str(f), "--kubeadm-config", str(k), "--dry-run"
+    )
+    assert rc == 1 and "tkctl manages ClusterConfiguration.apiServer;" in out

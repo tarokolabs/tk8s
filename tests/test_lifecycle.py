@@ -1014,3 +1014,28 @@ def test_describe_lists_the_clusters_own_cilium_values(ctx: Context, host: FakeH
 def test_describe_has_no_cilium_values_section_without_any(ctx: Context, host: FakeHost) -> None:
     lifecycle.describe(ctx, on_disk(ctx, host), None)
     assert "Cilium values" not in "\n".join(host.lines)
+
+
+def test_describe_lists_the_clusters_own_kubeadm_config(ctx: Context, host: FakeHost) -> None:
+    c = ctx.require_cluster()
+    cfg = {
+        "KubeletConfiguration": {"maxPods": 200},
+        "InitConfiguration": {"timeouts": {"etcdAPICall": "6m0s"}},
+    }
+    ctx.cluster = c.model_copy(update={"spec": c.spec.model_copy(update={"kubeadm_config": cfg})})
+    lifecycle.describe(ctx, on_disk(ctx, host), None)
+    out = "\n".join(host.lines)
+    assert (
+        "Kubeadm config:\n"
+        "  InitConfiguration:\n"
+        "    timeouts:\n"
+        "      etcdAPICall: 6m0s\n"
+        "  KubeletConfiguration:\n"
+        "    maxPods: 200\n"
+        "Network:" in out
+    )
+
+
+def test_describe_has_no_kubeadm_config_section_without_one(ctx: Context, host: FakeHost) -> None:
+    lifecycle.describe(ctx, on_disk(ctx, host), None)
+    assert "Kubeadm config" not in "\n".join(host.lines)

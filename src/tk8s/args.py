@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from . import model
-from .create import cilium_values
+from .create import cilium_values, kubeadm_config
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,15}$")
 K8S_RE = re.compile(r"^1\.[0-9]+\.[0-9]+$")
@@ -119,6 +119,7 @@ def add_create_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--gvisor", action="store_true")
     p.add_argument("--datapath", choices=["auto", "netkit", "veth"])
     p.add_argument("--cilium-set", action="append", dest="cilium_set", default=[])
+    p.add_argument("--kubeadm-config", dest="kubeadm_config")
     p.add_argument("--ha", choices=["proxy", "bgp"])
     p.add_argument("--routers", type=int, choices=[1, 2], default=1)
     p.add_argument("--hosts")
@@ -140,6 +141,19 @@ def cilium_values_flag(a: argparse.Namespace) -> model.CiliumValues | None:
         return cilium_values.from_cli(a.cilium_set) or None
     except ValueError as err:
         raise UsageError(f"--cilium-set {err}") from err
+
+
+def kubeadm_config_flag(a: argparse.Namespace) -> model.KubeadmConfig | None:
+    """--kubeadm-config FILE: its documents by kind; none given is None."""
+    if not a.kubeadm_config:
+        return None
+    path = Path(a.kubeadm_config)
+    if not path.is_file():
+        raise UsageError(f"--kubeadm-config: file not found: {path}")
+    try:
+        return model.load_kubeadm_config(path) or None
+    except ValueError as err:
+        raise UsageError(f"--kubeadm-config: {err}") from err
 
 
 def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
@@ -191,6 +205,7 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
         nodes=groups,
         hosts=hosts,
         cilium_values=cilium_values_flag(a),
+        kubeadm_config=kubeadm_config_flag(a),
     )
     name = validate_name(a.name or "tk8s")
     return model.UserCluster(metadata=model.Metadata(name=name), spec=spec)
@@ -217,4 +232,12 @@ def user_cluster_from_file(a: argparse.Namespace, topo_flags: bool) -> model.Use
     if flag := cilium_values_flag(a):
         # layered over the file's: a flag's key wins, the file's other keys stay
         spec = spec.model_copy(update={"cilium_values": {**(spec.cilium_values or {}), **flag}})
+    if kflag := kubeadm_config_flag(a):
+        # merged over the file's, by the same rules as over tkctl's own
+        mine = spec.kubeadm_config or {}
+        merged = {
+            **mine,
+            **{k: kubeadm_config.merge(k, mine.get(k, {}), v) for k, v in kflag.items()},
+        }
+        spec = spec.model_copy(update={"kubeadm_config": merged})
     return u.model_copy(update={"spec": spec})

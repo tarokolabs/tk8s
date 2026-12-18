@@ -69,6 +69,9 @@ Create flags:
   --datapath MODE        cilium datapath: auto | netkit | veth (default auto)
   --cilium-set K=V       an extra Cilium Helm value (repeatable; true/false and integers typed,
                          the rest strings; tkctl's own settings cannot be overridden)
+  --kubeadm-config FILE  kubeadm settings merged over tkctl's (InitConfiguration,
+                         ClusterConfiguration, KubeletConfiguration; tkctl's own fields
+                         cannot be overridden)
   --defer-join           create the extra control planes but do not join them (HA exercise);
                          join later with: tkctl join node CLUSTER NODE
   --routers N            router containers: 1 (default) or 2 (VRRP between them, the nodes'
