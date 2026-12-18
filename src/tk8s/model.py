@@ -62,6 +62,72 @@ def check_cilium_values(v: CiliumValues | None) -> CiliumValues | None:
     return v
 
 
+# the user's own kubeadm configuration (spec.kubeadm_config, --kubeadm-config): kind -> the
+# document's fields. Cluster-wide settings only: a joining node takes ClusterConfiguration and
+# KubeletConfiguration from the cluster's ConfigMaps, and JoinConfiguration holds nothing but the
+# joining node's own (its name, taints, discovery), which tkctl sets.
+KUBEADM_KINDS = {
+    "InitConfiguration": "kubeadm.k8s.io/v1beta4",
+    "ClusterConfiguration": "kubeadm.k8s.io/v1beta4",
+    "KubeletConfiguration": "kubelet.config.k8s.io/v1beta1",
+}
+KubeadmConfig = dict[str, dict[str, Any]]
+
+
+def _kubeadm_kind(kind: object) -> str:
+    """The kind, or ValueError saying why it is not one tkctl takes."""
+    if kind == "JoinConfiguration":
+        raise ValueError(
+            "kubeadm kind JoinConfiguration is not taken: joining nodes take the cluster-wide "
+            "settings (ClusterConfiguration, KubeletConfiguration) from the cluster, and the rest "
+            "of a JoinConfiguration is the node's own, which tkctl sets"
+        )
+    if not isinstance(kind, str) or kind not in KUBEADM_KINDS:
+        raise ValueError(f"kubeadm kind {kind} is not taken; use {', '.join(KUBEADM_KINDS)}")
+    return kind
+
+
+def check_kubeadm_config(v: KubeadmConfig | None) -> KubeadmConfig | None:
+    """Only the kinds tkctl takes; an empty mapping is the same as none."""
+    if not v:
+        return None
+    out: KubeadmConfig = {}
+    for kind, doc in v.items():
+        _kubeadm_kind(kind)
+        # a document pasted whole: its own apiVersion and kind may stay if they are the ones
+        api = doc.get("apiVersion", KUBEADM_KINDS[kind])
+        if api != KUBEADM_KINDS[kind] or doc.get("kind", kind) != kind:
+            raise ValueError(
+                f"kubeadm_config {kind}: apiVersion {api}, kind {doc.get('kind', kind)}; "
+                f"tkctl writes {KUBEADM_KINDS[kind]} {kind}"
+            )
+        out[kind] = {k: x for k, x in doc.items() if k not in ("apiVersion", "kind")}
+    return out
+
+
+def load_kubeadm_config(path: Path) -> KubeadmConfig:
+    """--kubeadm-config: a multi-document YAML file, each document by its kind. apiVersion may be
+    left out; given, it is the one tkctl renders."""
+    try:
+        documents = [d for d in yaml.safe_load_all(path.read_text()) if d is not None]
+    except yaml.YAMLError as err:
+        raise ValueError(f"{path} is not YAML: {err}") from err
+    out: KubeadmConfig = {}
+    for i, d in enumerate(documents, start=1):
+        if not isinstance(d, dict):
+            raise ValueError(f"{path}: document {i} is not a mapping")
+        if "kind" not in d:
+            raise ValueError(f"{path}: document {i} has no kind")
+        kind = _kubeadm_kind(d["kind"])
+        api = d.get("apiVersion", KUBEADM_KINDS[kind])
+        if api != KUBEADM_KINDS[kind]:
+            raise ValueError(f"{path}: {kind} is {KUBEADM_KINDS[kind]}, not {api}")
+        if kind in out:
+            raise ValueError(f"{path}: {kind} twice")
+        out[kind] = {k: x for k, x in d.items() if k not in ("apiVersion", "kind")}
+    return out
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -113,6 +179,7 @@ class UserSpec(Strict):
     nodes: list[NodeGroup]
     hosts: list[UserHost] | None = None  # present: a multi-host cluster
     cilium_values: CiliumValues | None = None  # extra Cilium Helm values, tkctl's own protected
+    kubeadm_config: KubeadmConfig | None = None  # merged over tkctl's, tkctl's own protected
 
     @field_validator("cilium_values", mode="before")
     @classmethod
@@ -123,6 +190,11 @@ class UserSpec(Strict):
     @classmethod
     def _cilium_values(cls, v: CiliumValues | None) -> CiliumValues | None:
         return check_cilium_values(v)
+
+    @field_validator("kubeadm_config")
+    @classmethod
+    def _kubeadm_config(cls, v: KubeadmConfig | None) -> KubeadmConfig | None:
+        return check_kubeadm_config(v)
 
 
 class Metadata(Strict):
@@ -234,6 +306,7 @@ class Spec(Strict):
     nodes: list[Node] = Field(min_length=1)
     hosts: list[Host] | None = None  # present: a multi-host cluster
     cilium_values: CiliumValues | None = None  # the user's own Cilium Helm values, as written
+    kubeadm_config: KubeadmConfig | None = None  # the user's own kubeadm settings, as written
 
     @field_validator("cilium_values", mode="before")
     @classmethod
@@ -244,6 +317,11 @@ class Spec(Strict):
     @classmethod
     def _cilium_values(cls, v: CiliumValues | None) -> CiliumValues | None:
         return check_cilium_values(v)
+
+    @field_validator("kubeadm_config")
+    @classmethod
+    def _kubeadm_config(cls, v: KubeadmConfig | None) -> KubeadmConfig | None:
+        return check_kubeadm_config(v)
 
     @model_validator(mode="after")
     def _hosts_consistent(self) -> Spec:

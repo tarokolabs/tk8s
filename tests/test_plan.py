@@ -774,3 +774,41 @@ def test_multi_host_resume_refuses_changed_cilium_values() -> None:
         PlanError, match=r"created with cilium_values a: 1, the definition now says"
     ):
         resolved(multi_user(), lans=MULTI_LANS, operator="op", existing=c)
+
+
+def with_kubeadm_config(cfg: model.KubeadmConfig | None) -> model.UserCluster:
+    spec = DEMO_USER.spec.model_copy(update={"kubeadm_config": cfg})
+    return DEMO_USER.model_copy(update={"spec": spec})
+
+
+def test_protected_kubeadm_fields_are_refused_naming_every_one() -> None:
+    u = with_kubeadm_config(
+        {
+            "ClusterConfiguration": {"networking": {"podSubnet": "10.0.0.0/8"}},
+            "KubeletConfiguration": {"cgroupDriver": "cgroupfs", "maxPods": 200},
+        }
+    )
+    with pytest.raises(
+        PlanError,
+        match=r"spec\.kubeadm_config: tkctl manages ClusterConfiguration\.networking\.podSubnet, "
+        r"KubeletConfiguration\.cgroupDriver; these fields cannot be overridden",
+    ):
+        validate(u)
+
+
+def test_kubeadm_config_lands_in_the_spec_and_a_resume_refuses_a_change() -> None:
+    cfg: model.KubeadmConfig = {"KubeletConfiguration": {"maxPods": 200}}
+    c = res(with_kubeadm_config(cfg))
+    assert c.spec.kubeadm_config == cfg
+    assert res(with_kubeadm_config(cfg), existing=c).spec.kubeadm_config == cfg
+    with pytest.raises(
+        PlanError,
+        match=r"cluster demo was created with a different kubeadm_config; kubeadm read it at "
+        r"init, so rerun with the same -f/--kubeadm-config, or delete it first: "
+        r"tkctl delete cluster demo",
+    ):
+        res(with_kubeadm_config({"KubeletConfiguration": {"maxPods": 100}}), existing=c)
+    plain = res(DEMO_USER)
+    assert plain.spec.kubeadm_config is None
+    with pytest.raises(PlanError, match="different kubeadm_config"):
+        res(with_kubeadm_config(cfg), existing=plain)

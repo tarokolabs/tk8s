@@ -1329,6 +1329,9 @@ nodeRegistration:
   imagePullPolicy: IfNotPresent
   name: multi-control-plane-1
   taints: null
+timeouts:
+  kubernetesAPICall: 5m0s
+  etcdAPICall: 5m0s
 ---
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: ClusterConfiguration

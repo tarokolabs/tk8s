@@ -8,7 +8,7 @@ from .. import apiretry, kubeconfig, model, podman
 from ..host import Host, Result
 from ..phases import Context, Phase, PhaseFailed, wait_for
 from ..render import template
-from . import frr, router
+from . import frr, kubeadm_config, router
 
 KEY_RE = re.compile(r"--certificate-key ([0-9a-f]+)")
 
@@ -41,7 +41,7 @@ def render_init(ctx: Context) -> str:
     if net.vip is not None:
         sans.append(str(net.vip))
     sans += [str(n.ip) for n in c.control_planes]
-    return template(
+    text = template(
         ctx.paths.home,
         "init-config.yaml",
         cluster=c.name,
@@ -53,6 +53,7 @@ def render_init(ctx: Context) -> str:
         services=net.services,
         cert_sans="\n".join(f"    - {s}" for s in sans),
     )
+    return kubeadm_config.apply(text, c.spec.kubeadm_config)
 
 
 def audit_policy(ctx: Context) -> tuple[Path, str]:
@@ -144,6 +145,20 @@ def _completed(ctx: Context, cp: str) -> bool:
     return r.returncode == 0
 
 
+def validate_config(ctx: Context, cp: str) -> None:
+    """kubeadm's own reading of the init configuration, before init: a misspelt or misplaced
+    field in spec.kubeadm_config fails here, not half way through init."""
+    r = podman.exec_(
+        ctx, cp, "kubeadm", "config", "validate", "--config=/opt/taroko/init-config.yaml"
+    )
+    if r.returncode != 0:
+        tail = "\n".join((r.stdout + r.stderr).splitlines()[-20:])
+        raise PhaseFailed(
+            f"kubeadm config validate on {cp} failed (the init configuration: tkctl's, with "
+            f"spec.kubeadm_config merged in; see {ctx.state_dir / 'init-config.yaml'}):\n{tail}"
+        )
+
+
 def init_done(ctx: Context) -> bool:
     cp = ctx.require_cluster().first_control_plane.name
     return _initialised(ctx, cp) and _completed(ctx, cp)
@@ -158,6 +173,7 @@ def init_run(ctx: Context) -> None:
     if resumed:
         ctx.say(f"  {cp} already initialized")
     else:
+        validate_config(ctx, cp)
         ctx.say(f"  kubeadm init on {cp} ...")
         out = podman.exec_(
             ctx,

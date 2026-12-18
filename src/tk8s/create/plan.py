@@ -16,7 +16,7 @@ from ..host import Host
 from ..hosts import LanFacts
 from ..paths import Paths
 from ..phases import Context, Phase
-from . import cilium_values, nodefs
+from . import cilium_values, kubeadm_config, nodefs
 
 LB_POOL = 5  # LoadBalancer addresses: the tail of the pool (the single-host pool is 19)
 MESH_POOL = 1  # one address for the clustermesh-apiserver, just before the LoadBalancer tail
@@ -80,6 +80,13 @@ def validate(u: model.UserCluster) -> None:
         raise PlanError(
             f"spec.cilium_values: tkctl manages {', '.join(bad)}; these keys cannot be "
             "overridden (they hold the cluster, verify and Cluster Mesh together)"
+        )
+    bad = kubeadm_config.rejected(s.kubeadm_config)
+    if bad:
+        raise PlanError(
+            f"spec.kubeadm_config: tkctl manages {', '.join(bad)}; these fields cannot be "
+            "overridden (tkctl sets them from the cluster definition, and the endpoint, the "
+            "network, the nodes, offline images and the audit log rely on them)"
         )
 
 
@@ -523,6 +530,15 @@ def resolve(
             f"{cilium_values.render_all(s.cilium_values)}; rerun with the same -f/--cilium-set, "
             f"or delete it first: tkctl delete cluster {u.metadata.name}"
         )
+    if existing is not None and not kubeadm_config.same(
+        existing.spec.kubeadm_config, s.kubeadm_config
+    ):
+        # kubeadm init read it once; a resume past init would silently drop the change
+        raise PlanError(
+            f"cluster {u.metadata.name} was created with a different kubeadm_config; kubeadm "
+            f"read it at init, so rerun with the same -f/--kubeadm-config, or delete it first: "
+            f"tkctl delete cluster {u.metadata.name}"
+        )
     want_routers = (s.network.routers if s.network else None) or 1
     if existing is not None and want_routers != existing.spec.network.routers:
         # a resume re-renders the units but removes none: the old router's unit would stay next
@@ -642,6 +658,7 @@ def resolve(
         nodes=nodes,
         hosts=hosts,
         cilium_values=s.cilium_values,
+        kubeadm_config=s.kubeadm_config,
     )
     status = (
         existing.status

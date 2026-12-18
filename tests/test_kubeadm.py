@@ -512,3 +512,44 @@ def test_join_untaints_a_lone_control_plane_even_with_nothing_to_join(
     ]  # fmt: skip
     host.responses[taint_query] = Result(0, "", "")
     assert kubeadm.join_done(ctx)
+
+
+def test_init_validates_the_config_before_kubeadm_init(ctx: Context, host: FakeHost) -> None:
+    host.responses[("podman", "exec", "demo-control-plane-1", "test", "-f")] = Result(1, "", "")
+    host.responses[("podman", "exec", "demo-control-plane-1", "kubeadm", "init")] = Result(
+        0, INIT_OUT, ""
+    )
+    host.responses[("curl",)] = Result(0, "ok", "")
+    kubeadm.init_run(ctx)
+    a = [c.argv for c in host.calls]
+    validate = [
+        "podman",
+        "exec",
+        "demo-control-plane-1",
+        "kubeadm",
+        "config",
+        "validate",
+        "--config=/opt/taroko/init-config.yaml",
+    ]
+    assert validate in a
+    assert a.index(validate) < next(i for i, x in enumerate(a) if x[3:5] == ["kubeadm", "init"])
+
+
+def test_an_invalid_config_stops_before_kubeadm_init(ctx: Context, host: FakeHost) -> None:
+    host.responses[("podman", "exec", "demo-control-plane-1", "test", "-f")] = Result(1, "", "")
+    host.responses[("podman", "exec", "demo-control-plane-1", "kubeadm", "config")] = Result(
+        1, "", 'strict decoding error: unknown field "maxPod"\n'
+    )
+    with pytest.raises(
+        PhaseFailed,
+        match=r"(?s)kubeadm config validate on demo-control-plane-1 failed"
+        r'.*spec\.kubeadm_config.*unknown field "maxPod"',
+    ):
+        kubeadm.init_run(ctx)
+    assert not any(c.argv[3:5] == ["kubeadm", "init"] for c in host.calls)
+
+
+def test_a_resumed_init_does_not_validate_again(ctx: Context, host: FakeHost) -> None:
+    initialised(host)
+    kubeadm.init_run(ctx)
+    assert not any(c.argv[3:5] == ["kubeadm", "config"] for c in host.calls)
