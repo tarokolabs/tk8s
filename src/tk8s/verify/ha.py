@@ -44,7 +44,7 @@ def _check_bgp(r: Report, c: model.Cluster, rt: model.Router, ready: str) -> Non
     joined_names = {n.name for n in c.control_planes if n.join}
     joined = len(joined_names)
     peers = router.peers(r.ctx, rt, c)
-    # a --defer-join / --no-join control plane runs FRR (session up) but announces nothing
+    # a --no-join control plane runs FRR (session up) but announces nothing
     up = sum(1 for n, s in peers if s == "Established" and n in joined_names)
     stale = {n for n, _ in peers} != {n.name for n in c.control_planes}
     hops = router.nexthops(r.ctx, rt, c)
@@ -96,7 +96,7 @@ def check_router(r: Report) -> None:
         try:
             if c.is_bridge:  # every host's router is an entry of its own
                 ready = _readyz(r, str(rt.ip))
-            if c.spec.network.ha == "proxy":
+            if c.spec.network.apiserver_lb == "proxy":
                 _check_proxy(r, c, rt, ready)
             else:
                 _check_bgp(r, c, rt, ready)

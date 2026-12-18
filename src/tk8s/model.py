@@ -161,7 +161,7 @@ class NodeGroup(Strict):
 class UserNetwork(Strict):
     nodes: IPv4Network | None = None
     router: IPv4Address | None = None
-    ha: Literal["proxy", "bgp"] | None = None
+    apiserver_lb: Literal["proxy", "bgp"] | None = None
     routers: Literal[1, 2] | None = None
     vip: IPv4Address | None = None
     range: str | None = Field(default=None, pattern=RANGE)  # multi-host: A-B on the hosts' LAN
@@ -255,7 +255,7 @@ class Network(Strict):
     nodes: IPv4Network
     gateway: IPv4Address
     router: IPv4Address
-    ha: Literal["proxy", "bgp"] = "proxy"
+    apiserver_lb: Literal["proxy", "bgp"] = "proxy"
     routers: Literal[1, 2] = 1  # two: VRRP floats `router` between them (.251 and .252)
     vip: IPv4Address | None = None  # bgp mode only: the anycast apiserver address, 172.23.N.1
     lb_range: str
@@ -276,10 +276,11 @@ class Network(Strict):
     mtu: int | None = Field(default=None, ge=1280, le=16000)
 
     @model_validator(mode="after")
-    def _vip_follows_ha(self) -> Network:
-        if (self.ha == "bgp") != (self.vip is not None):
+    def _vip_follows_apiserver_lb(self) -> Network:
+        if (self.apiserver_lb == "bgp") != (self.vip is not None):
             raise ValueError(
-                "spec.network.vip is required with ha: bgp and not allowed with ha: proxy"
+                "spec.network.vip is required with apiserver_lb: bgp and not allowed with "
+                "apiserver_lb: proxy"
             )
         return self
 

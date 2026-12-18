@@ -72,30 +72,35 @@ Create flags:
   --kubeadm-config FILE  kubeadm settings merged over tkctl's (InitConfiguration,
                          ClusterConfiguration, KubeletConfiguration; tkctl's own fields
                          cannot be overridden)
-  --defer-join           create the extra control planes but do not join them (HA exercise);
+  --no-join              create the extra control planes but do not join them (HA exercise);
                          join later with: tkctl join node CLUSTER NODE
+  --apiserver-lb proxy|bgp
+                         how the apiserver is reached, with one control plane or several: proxy
+                         (default; haproxy in the router) or bgp (an anycast VIP the control
+                         planes announce to the router over BGP, ECMP and BFD)
   --routers N            router containers: 1 (default) or 2 (VRRP between them, the nodes'
                          gateway .253 floats; stop one with systemctl stop NAME-router-1.service)
-  --hosts LIST           spread the nodes over several hosts on one LAN (macvlan, or --driver
-                         bridge): a comma list of [name=][user@]host[:port]; `local` (or
-                         name=local) is this host. Control planes, workers and routers go
-                         round-robin; needs --ip-range
+  --hosts LIST           spread the nodes over several hosts on one LAN (macvlan, or
+                         --network-driver bridge): a comma list of [name=][user@]host[:port];
+                         `local` (or name=local) is this host. Control planes, workers and
+                         routers go round-robin; needs --ip-range
   --ip-range POOL        addresses reserved for the cluster on the hosts' LAN: A-B segments,
                          comma-separated, the end may be a last octet (192.168.1.64-70,
                          192.168.1.80-89); router, nodes, the operator's shim, the 6th from
                          the end for Cluster Mesh, the last 5 as the LoadBalancer pool (one
                          goes to the shared Ingress entry at create).
-                         With --driver bridge exactly 6: Cluster Mesh and the LoadBalancer pool
-  --driver macvlan|bridge
+                         With --network-driver bridge exactly 6: Cluster Mesh and the
+                         LoadBalancer pool
+  --network-driver macvlan|bridge
                          multi-host node network (default macvlan: every container on the LAN
                          with a MAC of its own; bridge: nodes behind each host's bridge, the
                          hosts route to each other and answer for the LoadBalancer addresses,
                          for a virtual switch that rejects other MACs, e.g. VMware without
                          MAC spoofing)
-  --mode NAME            a named topology, printed expanded under [plan]; cannot be combined
-                         with --control-planes/--workers/--ha/--routers/--defer-join/-f:
-                           lab   --control-planes 1 --workers 2 --ha proxy --routers 1
-                           ha    --control-planes 3 --workers 3 --ha bgp --routers 2
+  --preset NAME          a named topology, printed expanded under [plan]; cannot be combined
+                         with --control-planes/--workers/--apiserver-lb/--routers/--no-join/-f:
+                           lab   --control-planes 1 --workers 2 --apiserver-lb proxy --routers 1
+                           ha    --control-planes 3 --workers 3 --apiserver-lb bgp --routers 2
   -f FILE                cluster definition file; cannot be combined with topology flags
   --allow-overlap        allow subnets that overlap an existing cluster
   --dry-run              print the resolved cluster.yaml and generated files without changing
@@ -104,6 +109,8 @@ Create flags:
   --skip-phases P,...    phases to skip
 
 NAME must match ^[a-z][a-z0-9-]{0,15}$ (it becomes the DNS domain NAME.k8s).
+Nouns are taken in the singular and the plural: get cluster is get clusters.
+tkctl VERB NOUN --help prints the usage of that command alone.
 
 Environment:
   TK_DATA_DIR            where clusters, CNI plugins and materials live (default /opt/taroko)
@@ -149,6 +156,13 @@ NOUNS = {
 }
 
 
+def known_noun(verb: str, word: str) -> str:
+    """The noun as the verb spells it: singular and plural are the same resource, like kubectl
+    (get cluster, delete nodes). Any other word comes back as it is."""
+    other = word.removesuffix("s") if word.endswith("s") else f"{word}s"
+    return other if other in NOUNS.get(verb, ()) else word
+
+
 # ---- plugins (kubectl's rule: tkctl-<a>-<b> before tkctl-<a>, longest match; built-ins win)
 
 
@@ -183,7 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="tkctl", add_help=False)
     sub = ap.add_subparsers(dest="verb")
     create = sub.add_parser("create", add_help=False).add_subparsers(dest="noun")
-    # no abbreviations: --work for --workers would slip past the --mode and -f no-mixing rules
+    # no abbreviations: --work for --workers would slip past the --preset and -f no-mixing rules
     add_create_flags(create.add_parser("cluster", add_help=False, allow_abbrev=False))
     v = sub.add_parser("verify", add_help=False).add_subparsers(dest="noun")
     vc = v.add_parser("cluster", add_help=False)
@@ -313,6 +327,24 @@ def _usage_of(verb: str) -> str:
     }[verb]
 
 
+def command_help(args: list[str]) -> str:
+    """--help after a verb: its entries of USAGE, narrowed to the noun when there is one, and
+    the flags section for create."""
+    verb = args[0]
+    noun = next((x for x in args[1:] if x in NOUNS.get(verb, ())), None)
+    entries: list[str] = []
+    for line in USAGE.split("Usage:\n")[1].split("\n\n")[0].splitlines():
+        if line.startswith("  tkctl "):
+            entries.append(line)
+        else:  # the rest of the entry above
+            entries[-1] += f"\n{line}"
+    mine = [e for e in entries if e.split()[1] == verb and noun in (None, e.split()[2])]
+    out = "Usage:\n" + "\n".join(mine) + "\n"
+    if verb == "create":
+        out += "\nCreate flags:\n" + USAGE.split("Create flags:\n")[1].split("\nEnvironment:")[0]
+    return out.rstrip("\n") + "\n"
+
+
 def _main(args: list[str]) -> int:
     if not args or args[0] in ("-h", "--help", "help"):
         print(USAGE, end="")
@@ -328,6 +360,11 @@ def _main(args: list[str]) -> int:
     else:
         verbose = False
     verb = args[0]
+    if verb in KNOWN_VERBS and len(args) > 1:
+        args = [verb, known_noun(verb, args[1]), *args[2:]]
+    if verb in KNOWN_VERBS and any(x in ("-h", "--help") for x in args):
+        print(command_help(args), end="")
+        return 0
     if verb == "version":
         print(f"tkctl {tk8s_version(HOME)}")
         print(f"kubernetes default {versions.load(HOME / 'versions.yaml').kubernetes.default}")

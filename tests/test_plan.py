@@ -62,7 +62,7 @@ def test_resolve_fills_defaults_and_skips_a_used_index() -> None:
     assert n.index == 1 and n.nodes == IPv4Network("172.22.1.0/24")
     assert n.pods == IPv4Network("10.244.8.0/21") and n.services == IPv4Network("10.98.1.0/24")
     assert n.gateway == IPv4Address("172.22.1.254") and n.router == IPv4Address("172.22.1.253")
-    assert n.ha == "proxy"
+    assert n.apiserver_lb == "proxy"
     assert n.lb_range == "172.22.1.201-172.22.1.219"
     assert n.mesh == IPv4Address("172.22.1.200")
     assert [x.name for x in c.spec.nodes] == [
@@ -183,25 +183,25 @@ def test_bgp_mode_allocates_the_vip_in_the_other_slash_16() -> None:
     to the router, and the BGP demonstration would be void."""
     c = res(
         user(
-            "metadata: {name: bgp}\nspec:\n  network: {nodes: 172.22.9.0/24, ha: bgp}\n"
+            "metadata: {name: bgp}\nspec:\n  network: {nodes: 172.22.9.0/24, apiserver_lb: bgp}\n"
             "  nodes: [{role: control-plane}]\n"
         )
     )
-    assert c.spec.network.ha == "bgp" and str(c.spec.network.vip) == "172.23.9.1"
+    assert c.spec.network.apiserver_lb == "bgp" and str(c.spec.network.vip) == "172.23.9.1"
     proxy = res(user("metadata: {name: p}\nspec:\n  nodes: [{role: control-plane}]\n"))
-    assert proxy.spec.network.ha == "proxy" and proxy.spec.network.vip is None
+    assert proxy.spec.network.apiserver_lb == "proxy" and proxy.spec.network.vip is None
 
 
 def test_vip_pin_must_be_in_the_other_slash_16() -> None:
     ok = user(
         "metadata: {name: pin}\nspec:\n"
-        "  network: {nodes: 172.22.9.0/24, ha: bgp, vip: 172.23.9.77}\n"
+        "  network: {nodes: 172.22.9.0/24, apiserver_lb: bgp, vip: 172.23.9.77}\n"
         "  nodes: [{role: control-plane}]\n"
     )
     assert str(res(ok).spec.network.vip) == "172.23.9.77"
     bad = user(
         "metadata: {name: pin}\nspec:\n"
-        "  network: {nodes: 172.22.9.0/24, ha: bgp, vip: 172.22.9.100}\n"
+        "  network: {nodes: 172.22.9.0/24, apiserver_lb: bgp, vip: 172.22.9.100}\n"
         "  nodes: [{role: control-plane}]\n"
     )
     with pytest.raises(PlanError, match=r"172\.23\.9\.0/24"):
@@ -213,7 +213,7 @@ def test_vip_is_refused_in_proxy_mode() -> None:
         "metadata: {name: p}\nspec:\n  network: {nodes: 172.22.9.0/24, vip: 172.23.9.1}\n"
         "  nodes: [{role: control-plane}]\n"
     )
-    with pytest.raises(PlanError, match=r"spec\.network\.vip .* ha: bgp"):
+    with pytest.raises(PlanError, match=r"spec\.network\.vip .* apiserver_lb: bgp"):
         res(bad)
 
 
@@ -303,7 +303,9 @@ def test_the_floating_address_cannot_be_a_router_body_with_two_routers() -> None
     user = model.UserCluster(
         metadata=model.Metadata(name="demo"),
         spec=model.UserSpec(
-            network=model.UserNetwork(ha="bgp", routers=2, router=IPv4Address("172.22.0.252")),
+            network=model.UserNetwork(
+                apiserver_lb="bgp", routers=2, router=IPv4Address("172.22.0.252")
+            ),
             nodes=[model.NodeGroup(role="control-plane")],
         ),
     )
@@ -322,8 +324,8 @@ def test_a_cluster_yaml_without_routers_loads_as_one_router() -> None:
 
 
 def test_cluster_yaml_writes_routers_right_after_ha() -> None:
-    assert "    ha: proxy\n    routers: 1\n" in model.dumps(resolved(DEMO_USER))
-    assert "    ha: bgp\n    routers: 2\n    vip: 172.23.0.1\n" in model.dumps(
+    assert "    apiserver_lb: proxy\n    routers: 1\n" in model.dumps(resolved(DEMO_USER))
+    assert "    apiserver_lb: bgp\n    routers: 2\n    vip: 172.23.0.1\n" in model.dumps(
         resolved(two_router_user())
     )
 
@@ -335,7 +337,7 @@ def test_resume_refuses_a_different_router_count() -> None:
     with pytest.raises(
         PlanError,
         match=r"cluster demo is being created with routers: 1; rerun with the same --routers "
-        r"\(or --mode\), or delete it first: tkctl delete cluster demo",
+        r"\(or --preset\), or delete it first: tkctl delete cluster demo",
     ):
         resolved(two_router_user(), existing=recorded)
 
@@ -559,11 +561,11 @@ def test_used_indices_on_a_remote_host_read_its_copies(tmp_path: Path) -> None:
 
 def test_a_pool_touching_the_networks_own_addresses_is_refused() -> None:
     u = multi_user()
-    net = model.UserNetwork(ha="bgp", routers=2, range="192.168.1.0-20")
+    net = model.UserNetwork(apiserver_lb="bgp", routers=2, range="192.168.1.0-20")
     u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
     with pytest.raises(PlanError, match=r"192\.168\.1\.0 is the network address of 192"):
         resolved(u, lans=MULTI_LANS, operator="op")
-    net = model.UserNetwork(ha="bgp", routers=2, range="192.168.1.240-255")
+    net = model.UserNetwork(apiserver_lb="bgp", routers=2, range="192.168.1.240-255")
     u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
     with pytest.raises(PlanError, match=r"192\.168\.1\.255 is the broadcast address of 192"):
         resolved(u, lans=MULTI_LANS, operator="op")
@@ -574,7 +576,7 @@ def test_a_segment_may_be_a_single_address() -> None:
     assert ranges_text(parse_range("192.168.1.216")) == "192.168.1.216"
     u = multi_user()
     pool = "192.168.1.64-70,192.168.1.80-88,192.168.1.90"
-    net = model.UserNetwork(ha="bgp", routers=2, range=pool)
+    net = model.UserNetwork(apiserver_lb="bgp", routers=2, range=pool)
     u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
     c = resolved(u, lans=MULTI_LANS, operator="op")
     full = "192.168.1.64-192.168.1.70,192.168.1.80-192.168.1.88,192.168.1.90"
@@ -601,7 +603,7 @@ def test_resume_with_another_driver_is_refused() -> None:
     net = u.spec.network.model_copy(update={"driver": "macvlan"})
     u = u.model_copy(update={"spec": u.spec.model_copy(update={"network": net})})
     with pytest.raises(
-        PlanError, match=r"created with driver bridge; rerun with the same --driver"
+        PlanError, match=r"created with driver bridge; rerun with the same --network-driver"
     ):
         resolved(u, existing=existing, lans=MULTI_LANS, operator="op")
 
@@ -635,7 +637,7 @@ def test_bridge_plan_gives_every_host_a_subnet_a_router_and_its_nodes() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"ha": "bgp"}, r"driver bridge runs proxy mode only"),
+        ({"apiserver_lb": "bgp"}, r"driver bridge runs proxy mode only"),
         ({"routers": 2}, r"driver bridge runs one router per host"),
         ({"range": "192.168.1.70-76"}, r"needs exactly 6"),
         ({"range": "192.168.1.70-74"}, r"needs exactly 6"),

@@ -137,7 +137,7 @@ def validate_bridge(s: model.UserSpec) -> None:
     and more hosts than 172.24-31 hold."""
     net = s.network
     assert net is not None and s.hosts is not None
-    if net.ha == "bgp":
+    if net.apiserver_lb == "bgp":
         raise PlanError(
             "driver bridge runs proxy mode only: the bgp VIP would loop between a router and "
             "the host that routes to it"
@@ -349,7 +349,7 @@ def pick_index(u: model.UserCluster, existing: model.Cluster | None, used: set[i
 def network(
     index: int,
     want_router: IPv4Address | None,
-    ha: Literal["proxy", "bgp"] | None,
+    apiserver_lb: Literal["proxy", "bgp"] | None,
     want_vip: IPv4Address | None = None,
     routers: Literal[1, 2] | None = None,
 ) -> model.Network:
@@ -358,7 +358,7 @@ def network(
     services a /24; the gateway .254 is the host bridge, the router's upstream. bgp mode adds the
     anycast VIP 172.23.N.1, deliberately outside the node subnet (same subnet would mean ARP,
     not a route through the router)."""
-    mode: Literal["proxy", "bgp"] = "proxy" if ha is None else ha
+    mode: Literal["proxy", "bgp"] = "proxy" if apiserver_lb is None else apiserver_lb
     if want_router is not None and not re.fullmatch(
         rf"172\.22\.{index}\.(2[2-4][0-9]|25[0-3])", str(want_router)
     ):
@@ -373,7 +373,7 @@ def network(
         )
     vip_net = IPv4Network(f"172.23.{index}.0/24")
     if want_vip is not None and mode != "bgp":
-        raise PlanError(f"spec.network.vip {want_vip} is only used with ha: bgp")
+        raise PlanError(f"spec.network.vip {want_vip} is only used with apiserver_lb: bgp")
     if want_vip is not None and (
         want_vip not in vip_net or want_vip in (vip_net.network_address, vip_net.broadcast_address)
     ):
@@ -387,7 +387,7 @@ def network(
         nodes=IPv4Network(f"172.22.{index}.0/24"),
         gateway=IPv4Address(f"172.22.{index}.254"),
         router=want_router or IPv4Address(f"172.22.{index}.253"),
-        ha=mode,
+        apiserver_lb=mode,
         routers=routers or 1,
         vip=vip,
         lb_range=f"172.22.{index}.201-172.22.{index}.219",
@@ -472,7 +472,7 @@ def network_multi(
     index: int,
     lan: LanFacts,
     rng: str,
-    ha: Literal["proxy", "bgp"] | None,
+    apiserver_lb: Literal["proxy", "bgp"] | None,
     want_vip: IPv4Address | None,
     routers: Literal[1, 2] | None,
     alloc: Allocation,
@@ -481,7 +481,7 @@ def network_multi(
 ) -> model.Network:
     """The LAN is the node subnet and its gateway the router's upstream; the index still picks
     the pod and service subnets and the VIP."""
-    by_index = network(index, None, ha, want_vip, routers=routers)
+    by_index = network(index, None, apiserver_lb, want_vip, routers=routers)
     return by_index.model_copy(
         update={
             "nodes": lan.subnet,
@@ -545,14 +545,14 @@ def resolve(
         # to the new ones, two claimants of the floating address
         raise PlanError(
             f"cluster {u.metadata.name} is being created with routers: "
-            f"{existing.spec.network.routers}; rerun with the same --routers (or --mode), "
+            f"{existing.spec.network.routers}; rerun with the same --routers (or --preset), "
             f"or delete it first: tkctl delete cluster {u.metadata.name}"
         )
     if s.hosts is None:
         net = network(
             index,
             s.network.router if s.network else None,
-            s.network.ha if s.network else None,
+            s.network.apiserver_lb if s.network else None,
             s.network.vip if s.network else None,
             routers=s.network.routers if s.network else None,
         )
@@ -579,7 +579,7 @@ def resolve(
             # the pool is cut differently per driver: say so before the cut complains
             raise PlanError(
                 f"cluster {u.metadata.name} is being created with driver {existing.driver}; "
-                f"rerun with the same --driver, or delete it first: "
+                f"rerun with the same --network-driver, or delete it first: "
                 f"tkctl delete cluster {u.metadata.name}"
             )
         pool = parse_range(s.network.range)
@@ -630,7 +630,7 @@ def resolve(
                 index,
                 first,
                 rng,
-                s.network.ha,
+                s.network.apiserver_lb,
                 s.network.vip,
                 want_routers,
                 alloc,
@@ -758,8 +758,8 @@ def done(ctx: Context) -> bool:
 
 def run(ctx: Context) -> None:
     c = ctx.require_cluster()
-    if ctx.options.mode:
-        ctx.say(f"  {ctx.options.mode}")
+    if ctx.options.preset:
+        ctx.say(f"  {ctx.options.preset}")
     n = len(c.control_planes)
     ctx.say(
         f"  cluster {c.name}: {n} control plane{'s' if n > 1 else ''} + "

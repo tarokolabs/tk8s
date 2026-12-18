@@ -19,7 +19,7 @@ def describe_router(ctx: Context, c: model.Cluster, state: str) -> None:
             f"  address:  one router per host, api.{c.domain} resolves to the host's own on each "
             f"node: {each}"
         )
-    elif net.ha == "proxy":
+    elif net.apiserver_lb == "proxy":
         ctx.say("  mode:     proxy (VyOS load-balancing haproxy, TCP check on every control plane)")
         floats = "; VRRP floats it between the two routers" if two else ""
         ctx.say(f"  address:  {net.router} (api.{c.domain} resolves to it on every node{floats})")
@@ -53,7 +53,7 @@ def describe_router(ctx: Context, c: model.Cluster, state: str) -> None:
                 listed = "not running"
             per_router.append(f"{listed} ({rt.name})" if two or c.is_bridge else listed)
         ctx.say(f"  {label:<10}" + " / ".join(per_router))
-        if net.ha == "bgp":
+        if net.apiserver_lb == "bgp":
             hops = [
                 str(router.nexthops(ctx, rt, c)) if up[rt.name] else "not running"
                 for rt in c.routers
@@ -63,7 +63,7 @@ def describe_router(ctx: Context, c: model.Cluster, state: str) -> None:
             else:
                 where = f"{hops[0]} to {net.vip}"
             ctx.say(f"  nexthops: {where} (show ip route {net.vip})")
-    if net.ha == "bgp" and len(c.control_planes) == 1:
+    if net.apiserver_lb == "bgp" and len(c.control_planes) == 1:
         ctx.say("  note:     one control plane: nothing to spread; --control-planes 3 shows ECMP")
 
 

@@ -18,7 +18,7 @@
 | 權限 | `sudo` 免密碼；每一道 sudo 指令執行時都會印出 |
 | 網路 | 第一次需要對外連線，下載約 3 GB（含 router image）；之後建叢集不需要網路 |
 | 其他 | `curl`、`git` |
-| 多主機（`--hosts`） | 每台主機都符合以上條件、在同一個 L2 網段，跑 `tkctl` 的機器能以金鑰 ssh 到每台並 `sudo -n`，ssh 登入的使用者用 POSIX shell（bash、sh）且 rc 檔不印東西（tkctl 讀的是指令輸出）；LAN 上保留一些位址給叢集（`--ip-range`，可以不連續）；主機有 `arping` 探測較快，沒有就用 ping。虛擬交換器要放行容器自己的 MAC（Proxmox／KVM／實體機都可以）；不放行的（VMware、Hyper-V、OpenStack 預設）用 `--driver bridge`，主機要有 `nft` |
+| 多主機（`--hosts`） | 每台主機都符合以上條件、在同一個 L2 網段，跑 `tkctl` 的機器能以金鑰 ssh 到每台並 `sudo -n`，ssh 登入的使用者用 POSIX shell（bash、sh）且 rc 檔不印東西（tkctl 讀的是指令輸出）；LAN 上保留一些位址給叢集（`--ip-range`，可以不連續）；主機有 `arping` 探測較快，沒有就用 ping。虛擬交換器要放行容器自己的 MAC（Proxmox／KVM／實體機都可以）；不放行的（VMware、Hyper-V、OpenStack 預設）用 `--network-driver bridge`，主機要有 `nft` |
 
 ## 安裝
 
@@ -48,13 +48,13 @@ kubectl get nodes
 ```bash
 tkctl create cluster demo --workers 3                  # 名稱 demo，三台 worker
 tkctl create cluster ha --control-planes 3              # 三台 control plane，HA
-tkctl create cluster ha --control-planes 3 --defer-join # 額外的 control plane 建好但不加入，供 HA 練習
-tkctl create cluster ha --control-planes 3 --ha bgp     # 同樣三台，apiserver 入口改走 BGP + ECMP 的 anycast VIP
-tkctl create cluster ha --mode ha                        # 3 control plane + 3 worker、bgp、兩台 router；[plan] 會印出展開的旗標
+tkctl create cluster ha --control-planes 3 --no-join    # 額外的 control plane 建好但不加入，供 HA 練習
+tkctl create cluster ha --control-planes 3 --apiserver-lb bgp # 同樣三台，apiserver 入口改走 BGP + ECMP 的 anycast VIP
+tkctl create cluster ha --preset ha                      # 3 control plane + 3 worker、bgp、兩台 router；[plan] 會印出展開的旗標
 tkctl create cluster demo --routers 2                    # 兩台 VyOS router 跑 VRRP，.253 在兩台之間漂移；停一台叢集照常
-tkctl create cluster ha --mode ha --hosts a=local,b=tux@192.168.1.231,c=192.168.1.232 --ip-range 192.168.1.64-79,192.168.1.208-223
+tkctl create cluster ha --preset ha --hosts a=local,b=tux@192.168.1.231,c=192.168.1.232 --ip-range 192.168.1.64-79,192.168.1.208-223
                                                          # 節點、router 分散到三台主機（macvlan，節點拿 LAN 的位址），任一台主機掛掉叢集照常
-tkctl create cluster vm --hosts a=local,b=esx-b,c=esx-c --ip-range 192.168.1.70-75 --driver bridge --control-planes 3 --workers 2
+tkctl create cluster vm --hosts a=local,b=esx-b,c=esx-c --ip-range 192.168.1.70-75 --network-driver bridge --control-planes 3 --workers 2
                                                          # 同上，但交換器不放行額外 MAC（VMware）：節點躲在各主機的 bridge 後面，主機之間路由互通
 tkctl create cluster sandbox --gvisor                   # 多一個 gvisor 的 RuntimeClass
 tkctl create cluster old --k8s 1.36.8                   # 次新版
@@ -136,7 +136,7 @@ tkctl join node demo demo-worker-4                       # 對它執行 kubeadm 
 tkctl delete node demo demo-worker-3                     # drain、停止、移除容器與 volume、自 cluster.yaml 移除
 ```
 
-新節點的編號是同角色現有最大編號加一。`--defer-join` 建的 control plane 也是用 `join node` 加入。
+新節點的編號是同角色現有最大編號加一。`--no-join` 建的 control plane 也是用 `join node` 加入。
 
 ### image
 
@@ -159,7 +159,7 @@ sudo route -n add 172.22.0.0/24 <主機 IP>          # macOS
 route add 172.22.0.0 mask 255.255.255.0 <主機 IP>  # Windows
 ```
 
-多主機叢集的節點與 LoadBalancer IP 本來就在 LAN 上，區網內任何機器直接連得到，不用加路由；ClusterIP 只有操作台連得到（它的 routes unit 經 `tk8s-<名稱>` 這個 shim 介面把路由指進叢集）。`--driver bridge` 的叢集只有 LoadBalancer IP 在 LAN 上（由主機回答 ARP），節點位址與 ClusterIP 只有主機連得到。
+多主機叢集的節點與 LoadBalancer IP 本來就在 LAN 上，區網內任何機器直接連得到，不用加路由；ClusterIP 只有操作台連得到（它的 routes unit 經 `tk8s-<名稱>` 這個 shim 介面把路由指進叢集）。`--network-driver bridge` 的叢集只有 LoadBalancer IP 在 LAN 上（由主機回答 ARP），節點位址與 ClusterIP 只有主機連得到。
 
 ### Ingress 與 Hubble UI
 
@@ -221,20 +221,20 @@ spec:
 - `--ip-range` 是 LAN 上保留給這個叢集的位址池：一段或多段 `A-B` 以逗號分隔，結尾可以只寫最後一組（`192.168.1.64-70,192.168.1.80-89`）。池依固定順序切：第一個是 router 的浮動位址（節點的閘道），`--routers 2` 時接著兩台 router 各一個，操作台若是節點主機再一個 shim，然後每個節點一個，池的最後 6 個：倒數第 6 個保留給 Cluster Mesh（clustermesh-apiserver 的位址），最後 5 個是 LoadBalancer 池，中間剩下的留給 `add node`。preflight 會對整個池 ARP 探測，有人在用就拒絕；池要在主機的網段內（網段、閘道、每台主機的介面由各自的預設路由查出）。
 - 放置：control plane 從第一台主機輪流、worker 接著輪、router 從第一台輪；`-f` 裡每個節點群組可寫 `host:` 固定在某台（省略或 `auto` 就輪流），router 用 `network.router_hosts`。三台 control plane 放兩台主機時總有一台持有多數，那台掉了 apiserver 就停，`plan` 與 preflight 會印警告（不拒絕）。
 - 節點網路是 Quadlet 的 macvlan network（預設），節點與 router 拿 LAN 的位址、固定的 MAC；router 仍是節點的預設閘道（它扮演 ToR），再轉給 LAN 的閘道。macvlan 讓主機自己連不到它上面的容器，所以操作台若同時是節點主機，會多一個 `tk8s-<名稱>` shim 介面；其他主機不需要。
-- `--driver bridge`（`-f` 寫 `spec.network.driver`）給虛擬交換器不放行「不是這張網卡的 MAC」的環境，見下一節；建立後不能改。
-- `--ha bgp` 跨主機時流量是非對稱的（去程經 router、回程由 control plane 直接回），主機之間的路徑不能有做狀態追蹤的東西：hypervisor 的防火牆（Proxmox 開著 firewall 時要在每台 node 設 `nf_conntrack_allow_invalid: 1`）、stateful switch 都會把回程之後的封包當成不合法丟掉，症狀是 ping 與握手都通、第一個資料封包就卡住。`--ha proxy` 是 haproxy 終結連線，流量對稱，沒有這個前提。
+- `--network-driver bridge`（`-f` 寫 `spec.network.driver`）給虛擬交換器不放行「不是這張網卡的 MAC」的環境，見下一節；建立後不能改。
+- `--apiserver-lb bgp` 跨主機時流量是非對稱的（去程經 router、回程由 control plane 直接回），主機之間的路徑不能有做狀態追蹤的東西：hypervisor 的防火牆（Proxmox 開著 firewall 時要在每台 node 設 `nf_conntrack_allow_invalid: 1`）、stateful switch 都會把回程之後的封包當成不合法丟掉，症狀是 ping 與握手都通、第一個資料封包就卡住。`--apiserver-lb proxy` 是 haproxy 終結連線，流量對稱，沒有這個前提。
 - 每台主機各有一份 `cluster.yaml` 副本（`status.operator` 記著操作台）；在不是操作台的主機上 `get clusters` 會列出它並標 `managed from <操作台>`，其他動詞拒絕。
 - `tkctl stop`／`start`、`delete cluster`、`add node`（`--host` 指定主機）、`delete node`、`verify`（多一段 `[hosts]`）都支援多主機；沒有 `cluster.yaml` 的 `delete cluster` 只清操作台這台。
 - 不支援：`--gvisor`、`spec.network.nodes`／`router` 明寫、建立後增減主機、不在同一個 L2 的操作台；`tkctl pull images` 一次只對一台主機（create 的 images phase 會對每台做）。
 
-### 多主機：`--driver bridge`
+### 多主機：`--network-driver bridge`
 
-VMware 的 port group 預設拒絕 MAC address changes 與 Forged transmits，Hyper-V 沒開 MAC spoofing、OpenStack 開著 port security 也一樣：macvlan 容器自己的 MAC 出不了 VM 的網卡，而用這些平台的人通常改不了這個設定。`--driver bridge` 讓 LAN 上只出現主機的 MAC：
+VMware 的 port group 預設拒絕 MAC address changes 與 Forged transmits，Hyper-V 沒開 MAC spoofing、OpenStack 開著 port security 也一樣：macvlan 容器自己的 MAC 出不了 VM 的網卡，而用這些平台的人通常改不了這個設定。`--network-driver bridge` 讓 LAN 上只出現主機的 MAC：
 
 | 平台 | 用哪個 |
 |---|---|
 | Proxmox、KVM／libvirt、實體機、放行 MAC 的 vSwitch | `macvlan`（預設） |
-| VMware（沒開 MAC address changes／Forged transmits）、Hyper-V（沒開 MAC spoofing）、OpenStack（port security） | `--driver bridge` |
+| VMware（沒開 MAC address changes／Forged transmits）、Hyper-V（沒開 MAC spoofing）、OpenStack（port security） | `--network-driver bridge` |
 | 公有雲（連交換器沒分配的 IP 都擋） | 兩種都不行，preflight 會說；改用每台一個單主機叢集 |
 
 - 節點留在各主機自己的 podman bridge 後面，每台主機一個網段：主機 k（`--hosts` 的第 k 個）是 `172.(23+k).N.0/24`（主機 1 是 `172.24.N.0/24`，最多 8 台），bridge `.254` 是節點的預設閘道，router `.253`，節點自 `.1` 起。主機之間靜態路由互通，節點流量不 NAT（tkctl 在每台主機放一張自己的 nftables table `tk8s-<名稱>`，在 netavark 的 masquerade 之前替叢集內的目的位址綁一個不改位址的 NAT；節點連外還是從主機位址出去）。這裡主機就是 ToR；單主機與 macvlan 由 router 扮演的閘道角色，在 bridge 模式由主機承擔。
@@ -242,7 +242,7 @@ VMware 的 port group 預設拒絕 MAC address changes 與 Forged transmits，Hy
 - 每台主機一個 router（`<名稱>-router-k`，haproxy）當自己節點的 apiserver 入口：主機掛掉只影響它自己的節點。操作台的 kubeconfig 指向操作台所在主機的 router（操作台不是節點主機時指主機 1 的）；`describe` 的 `Router:` 段列出每台的位址，apiserver 憑證涵蓋全部。
 - 每台主機兩個路由 unit：`<名稱>-underlay.service` 在容器之前跑（到其他主機網段的路由、proxy ARP、nftables table——NAT 的綁定在連線第一個封包就決定，所以 table 得先在），`<名稱>-routes.service` 在節點之後跑（每個節點的 pod /24、pod 與 service 網段、LoadBalancer 位址經本地節點）。沒有節點的主機（放置空著或 `delete node` 刪空）仍有網段、router 與路由，但不回 ARP，LB 流量交給第一台有節點的主機。
 - preflight 多查：每台有 `nft`（套件 `nftables`）、沒有既有路由蓋到主機網段（Docker 預設的位址池也在 172.17–31）、`rp_filter` 是 1 時提醒、forward chain 有 policy drop（firewalld、Docker）時提醒要放行哪些網段；主機 1 替池的第一個位址回 ARP、主機 2 ping 它，LAN 不承載未分配的位址（公有雲）就拒絕。主機用 systemd-networkd 時，tkctl 多寫一個自己的 `/etc/systemd/networkd.conf.d/90-tk8s.conf`（`ManageForeignRoutes=no`）並在第一次寫入時重啟 networkd：networkd 預設會在重新設定介面時（`networkctl reload`、`netplan apply`）刪掉不是它設的路由，而 bridge 模式的主機路由就在 LAN 介面上（lab 實測被刷掉過一次，叢集的 etcd 立刻失去多數）。
-- 不支援：`--ha bgp`（anycast VIP 的封包會在 router 與替它轉送的主機之間繞圈）、`--routers 2`（每台已各有一個）、超過 8 台主機；Cluster Mesh 只能接同為 bridge 且主機集合相同的叢集。
+- 不支援：`--apiserver-lb bgp`（anycast VIP 的封包會在 router 與替它轉送的主機之間繞圈）、`--routers 2`（每台已各有一個）、超過 8 台主機；Cluster Mesh 只能接同為 bridge 且主機集合相同的叢集。
 
 ### 聯邦（Cluster Mesh）
 
@@ -311,7 +311,7 @@ spec:
   network:                   # 省略即自動分配
     nodes: 172.22.16.0/24
     router: 172.22.16.253    # router 的位址，預設 .253
-    ha: proxy                # 目前只有 proxy
+    apiserver_lb: proxy      # 或 bgp
     mtu: 9000                # 節點與 router 的 MTU，預設沿用主機預設路由那張網卡的
 ```
 
@@ -327,10 +327,10 @@ spec:
       ssh: 192.168.1.232
   network:
     range: 192.168.1.64-70,192.168.1.80-89   # 可多段；driver: bridge 時恰好 6 個
-    ha: bgp
+    apiserver_lb: bgp
     routers: 2
     router_hosts: [pve-a, pve-b]   # 省略就輪流
-    # driver: bridge               # 預設 macvlan；bridge 不能配 ha: bgp 與 routers: 2
+    # driver: bridge               # 預設 macvlan；bridge 不能配 apiserver_lb: bgp 與 routers: 2
   nodes:
     - role: control-plane
       count: 3                 # 沒寫 host 就輪流：pve-a、pve-b、pve-c
@@ -351,8 +351,8 @@ kubectl 風格，動詞在前，`-v`／`--verbose` 可以加在任何位置（�
 
 ```
 tkctl create cluster [名稱] [--control-planes N] [--workers N] [--cpu N] [--memory SIZE]
-                     [--k8s 版本] [--datapath auto|netkit|veth] [--gvisor] [--ha proxy|bgp] [--defer-join]
-                     [--routers 1|2] [--hosts 清單] [--ip-range A-B] [--driver macvlan|bridge] [--mode lab|ha] [-f cluster.yaml]
+                     [--k8s 版本] [--datapath auto|netkit|veth] [--gvisor] [--apiserver-lb proxy|bgp] [--no-join]
+                     [--routers 1|2] [--hosts 清單] [--ip-range A-B] [--network-driver macvlan|bridge] [--preset lab|ha] [-f cluster.yaml]
                      [--allow-overlap] [--dry-run] [--phase P] [--skip-phases P,...] [--list-phases]
 tkctl delete cluster <名稱> [--yes] [--phase P] [--list-phases]
 tkctl get clusters
@@ -375,11 +375,12 @@ tkctl version
 幾個規則：
 
 - 名稱格式 `^[a-z][a-z0-9-]{0,15}$`，用於節點名稱與叢集 DNS 網域（`<名稱>.k8s`）。
-- `--control-planes` 要是奇數、最多 5；不論幾台，apiserver 的入口都是 `api.<名稱>.k8s:6443`，由 `.253` 的 VyOS router 服務。`--ha bgp` 時入口不是 router 本身而是 VIP `172.23.N.1`：每台 control plane 的 FRR 只在自己的 apiserver ready 時宣告它，router 對宣告中的 control plane 做 ECMP，整台 control plane 消失靠 BFD 約 1 秒收斂；`describe` 的 `Router:` 段列出 peers 與 next hop 數。
+- `--control-planes` 要是奇數、最多 5；不論幾台，apiserver 的入口都是 `api.<名稱>.k8s:6443`，由 `.253` 的 VyOS router 服務。`--apiserver-lb bgp` 時入口不是 router 本身而是 VIP `172.23.N.1`：每台 control plane 的 FRR 只在自己的 apiserver ready 時宣告它，router 對宣告中的 control plane 做 ECMP，整台 control plane 消失靠 BFD 約 1 秒收斂；`describe` 的 `Router:` 段列出 peers 與 next hop 數。
 - `--routers 2`：兩台 router `<名稱>-router-1`（.251）與 `-2`（.252）跑 VRRP，節點的閘道與 apiserver 入口仍是 `.253`，在兩台之間漂移（切換約 3 秒）。停一台用 `sudo systemctl stop <名稱>-router-1.service`（`podman stop` 幾秒後會被 systemd 拉回來）；一台停著時 `add node`／`delete node` 只重載跑著的那台，停著的回來時自己拿到新設定。`describe` 的 `Router:` 段列出兩台與 VRRP 狀態，`verify` 的 `[router]` 多一行檢查剛好一台 MASTER、一台 BACKUP。
-- `--hosts` 與 `--ip-range` 要一起給，把叢集分散到多台主機（見「多主機」）；`-f` 的對應寫法是 `spec.hosts` 與 `spec.network.range`；`--driver macvlan|bridge`（`spec.network.driver`）只在多主機有意義。
+- `--hosts` 與 `--ip-range` 要一起給，把叢集分散到多台主機（見「多主機」）；`-f` 的對應寫法是 `spec.hosts` 與 `spec.network.range`；`--network-driver macvlan|bridge`（`spec.network.driver`）只在多主機有意義。
 - `connect cluster` 把兩個以上的叢集接成 Cilium Cluster Mesh，`disconnect cluster` 斷開一對（見「聯邦」）；兩邊要同一種形態（同為單主機、或同為多主機且同驅動；bridge 還要同一組主機）、Cilium 差不超過一個 minor，這版之前建的叢集要重建才能接。
-- `--mode lab|ha` 是拓樸縮寫，`[plan]` 會印出展開的旗標；不能跟 `--control-planes`、`--workers`、`--ha`、`--routers`、`--defer-join`、`-f` 混用。`ha` = `--control-planes 3 --workers 3 --ha bgp --routers 2`，`lab` = 預設的 `--control-planes 1 --workers 2 --ha proxy --routers 1`。
+- 資源名稱單複數都可以：`get cluster` 等同 `get clusters`，`delete nodes` 等同 `delete node`。
+- `--preset lab|ha` 是拓樸縮寫，`[plan]` 會印出展開的旗標；不能跟 `--control-planes`、`--workers`、`--apiserver-lb`、`--routers`、`--no-join`、`-f` 混用。`ha` = `--control-planes 3 --workers 3 --apiserver-lb bgp --routers 2`，`lab` = 預設的 `--control-planes 1 --workers 2 --apiserver-lb proxy --routers 1`。
 - `--gvisor` 需要 veth datapath，會自動選；明確指定 `--datapath netkit` 加 `--gvisor` 會被拒絕。
 - `--memory` 接受 `4G`、`4096M`，`4Gi` 不行。
 - 節點的 capacity 就是它的 `cpu`／`memory`，allocatable 是再扣掉 kubeReserved（cpu 500m、memory 512Mi）與 evictionHard（memory 500Mi）：2 核 4G 的節點是 1500m／3084Mi，和一台同規格的 VM 跑 kubeadm 一樣。記憶體至少 2G，任一節點不能超過主機的核數或記憶體（preflight 會拒絕）。`verify` 的 `node sizes` 檢查這些數字。這版之前建的叢集仍回報整台主機，`verify` 對它們印 SKIP；要改過來就重建。
@@ -398,7 +399,7 @@ tkctl version
 /opt/taroko/clusters/<名稱>/nodes/<節點>/  # 節點掛進去的 meminfo、NUMA node 與 kubelet 的保留量設定
 /etc/containers/systemd/<名稱>/  # 節點與 router 的 Quadlet unit；systemctl status <名稱>.target
 /etc/systemd/system/<名稱>-routes.service  # 主機到 pod／service 網段的路由；多主機時只有操作台有，兼建 tk8s-<名稱> 這個 macvlan shim
-/etc/systemd/system/<名稱>-underlay.service  # --driver bridge：每台主機都有，容器之前跑：主機間路由、LoadBalancer 的 proxy ARP、nftables table
+/etc/systemd/system/<名稱>-underlay.service  # --network-driver bridge：每台主機都有，容器之前跑：主機間路由、LoadBalancer 的 proxy ARP、nftables table
 ```
 
 多主機時每台主機都有這棵樹，但各放自己節點與 router 的檔；`cluster.yaml` 正本在操作台，其他主機是副本，kubeconfig 只在操作台。

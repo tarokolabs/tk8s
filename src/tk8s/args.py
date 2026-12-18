@@ -16,40 +16,57 @@ class UsageError(Exception):
     pass
 
 
-# --mode: a named topology, expanded into the flags below before anything else sees them
-MODES: dict[str, dict[str, object]] = {
-    "lab": {"control_planes": 1, "workers": 2, "ha": "proxy", "routers": 1},
-    "ha": {"control_planes": 3, "workers": 3, "ha": "bgp", "routers": 2},
+# what a -f file says itself: refused next to -f, whatever the value
+FILE_FLAGS = (
+    "--control-planes",
+    "--workers",
+    "--cpu",
+    "--memory",
+    "--apiserver-lb",
+    "--routers",
+    "--hosts",
+    "--ip-range",
+    "--network-driver",
+    "--datapath",
+    "--no-join",
+)
+
+
+# --preset: a named topology, expanded into the flags below before anything else sees them
+PRESETS: dict[str, dict[str, object]] = {
+    "lab": {"control_planes": 1, "workers": 2, "apiserver_lb": "proxy", "routers": 1},
+    "ha": {"control_planes": 3, "workers": 3, "apiserver_lb": "bgp", "routers": 2},
 }
-MODE_FLAGS = ("--control-planes", "--workers", "--ha", "--routers", "--defer-join", "-f")
+PRESET_FLAGS = ("--control-planes", "--workers", "--apiserver-lb", "--routers", "--no-join", "-f")
 
 
-def mode_line(name: str) -> str:
-    """The expansion [plan] prints, so a mode is visibly a shorthand for flags."""
-    p = MODES[name]
+def preset_line(name: str) -> str:
+    """The expansion [plan] prints, so a preset is visibly a shorthand for flags."""
+    p = PRESETS[name]
     return (
-        f"mode {name}: --control-planes {p['control_planes']} --workers {p['workers']} "
-        f"--ha {p['ha']} --routers {p['routers']}"
+        f"preset {name}: --control-planes {p['control_planes']} --workers {p['workers']} "
+        f"--apiserver-lb {p['apiserver_lb']} --routers {p['routers']}"
     )
 
 
-def apply_mode(a: argparse.Namespace, raw: list[str]) -> str | None:
-    """Without --mode: None. With it: the topology flags take the mode's values and the
+def apply_preset(a: argparse.Namespace, raw: list[str]) -> str | None:
+    """Without --preset: None. With it: the topology flags take the preset's values and the
     expansion line comes back; a topology flag on the command line, whatever its value, is
     refused (the rule is no mixing, not no contradiction)."""
-    if a.mode is None:
+    if a.preset is None:
         return None
-    for flag in MODE_FLAGS:
+    for flag in PRESET_FLAGS:
         glued = flag == "-f"  # -fFILE is how argparse also spells -f FILE
         if any(
             x == flag or x.startswith(flag + "=") or (glued and x.startswith("-f")) for x in raw
         ):
             raise UsageError(
-                f"--mode {a.mode} cannot be combined with {flag}; use the expanded flags instead"
+                f"--preset {a.preset} cannot be combined with {flag}; "
+                "use the expanded flags instead"
             )
-    for k, v in MODES[a.mode].items():
+    for k, v in PRESETS[a.preset].items():
         setattr(a, k, v)
-    return mode_line(a.mode)
+    return preset_line(a.preset)
 
 
 def parse_hosts_flag(text: str) -> list[model.UserHost]:
@@ -120,13 +137,13 @@ def add_create_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--datapath", choices=["auto", "netkit", "veth"])
     p.add_argument("--cilium-set", action="append", dest="cilium_set", default=[])
     p.add_argument("--kubeadm-config", dest="kubeadm_config")
-    p.add_argument("--ha", choices=["proxy", "bgp"])
+    p.add_argument("--apiserver-lb", choices=["proxy", "bgp"])
     p.add_argument("--routers", type=int, choices=[1, 2], default=1)
     p.add_argument("--hosts")
     p.add_argument("--ip-range", dest="ip_range")
-    p.add_argument("--driver", choices=["macvlan", "bridge"])
-    p.add_argument("--mode", choices=sorted(MODES))
-    p.add_argument("--defer-join", action="store_true")
+    p.add_argument("--network-driver", choices=["macvlan", "bridge"])
+    p.add_argument("--preset", choices=sorted(PRESETS))
+    p.add_argument("--no-join", action="store_true")
     p.add_argument("-f", dest="file")
     p.add_argument("--allow-overlap", action="store_true")
     p.add_argument("--dry-run", action="store_true")
@@ -160,8 +177,8 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
     """argparse-level checks only; what a -f file and the flags share is plan.validate's."""
     if a.control_planes < 1:
         raise UsageError("--control-planes must be a positive integer")
-    if a.defer_join and a.control_planes == 1:
-        raise UsageError("--defer-join needs --control-planes 3 or more")
+    if a.no_join and a.control_planes == 1:
+        raise UsageError("--no-join needs --control-planes 3 or more")
     if a.workers < 0:
         raise UsageError("--workers must be an integer")
     if a.cpu < 1:
@@ -175,7 +192,7 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
                 count=a.control_planes - 1,
                 cpu=a.cpu,
                 memory=memory,
-                join=not a.defer_join,
+                join=not a.no_join,
             )
         )
     if a.workers:
@@ -184,8 +201,10 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
         raise UsageError("--ip-range needs --hosts")
     if a.hosts and not a.ip_range:
         raise UsageError("--hosts needs --ip-range A-B (addresses reserved on the hosts' LAN)")
-    if a.driver and not a.hosts:
-        raise UsageError("--driver needs --hosts (it picks how the nodes sit on the hosts' LAN)")
+    if a.network_driver and not a.hosts:
+        raise UsageError(
+            "--network-driver needs --hosts (it picks how the nodes sit on the hosts' LAN)"
+        )
     hosts = parse_hosts_flag(a.hosts) if a.hosts else None
     if a.ip_range and not re.fullmatch(model.RANGE, a.ip_range):
         raise UsageError(
@@ -193,8 +212,13 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
             "addresses), e.g. 192.168.1.64-79,192.168.1.208-223"
         )
     network = (
-        model.UserNetwork(ha=a.ha, routers=a.routers, range=a.ip_range, driver=a.driver)
-        if a.ha or a.routers == 2 or a.ip_range
+        model.UserNetwork(
+            apiserver_lb=a.apiserver_lb,
+            routers=a.routers,
+            range=a.ip_range,
+            driver=a.network_driver,
+        )
+        if a.apiserver_lb or a.routers == 2 or a.ip_range
         else None
     )
     spec = model.UserSpec(
@@ -213,10 +237,7 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
 
 def user_cluster_from_file(a: argparse.Namespace, topo_flags: bool) -> model.UserCluster:
     if topo_flags:
-        raise UsageError(
-            "-f cannot be combined with --control-planes/--workers/--cpu/--memory/--ha/"
-            "--routers/--hosts/--ip-range; put them in the file"
-        )
+        raise UsageError(f"-f cannot be combined with {'/'.join(FILE_FLAGS)}; put them in the file")
     path = Path(a.file)
     if not path.is_file():
         raise UsageError(f"file not found: {path}")

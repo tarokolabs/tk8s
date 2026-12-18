@@ -21,7 +21,7 @@ spec:
     nodes: 172.22.3.0/24
     gateway: 172.22.3.254
     router: 172.22.3.253
-    ha: proxy
+    apiserver_lb: proxy
     routers: 1
     lb_range: 172.22.3.200-172.22.3.219
     pods: 10.244.24.0/21
@@ -123,23 +123,27 @@ def test_a_cluster_file_with_the_old_lb_key_is_refused_as_a_plain_extra_field() 
 
 
 def test_network_ha_defaults_to_proxy_and_accepts_only_proxy_for_now() -> None:
-    c = model.load_text(GOOD.replace("    ha: proxy\n", ""))
-    assert c.spec.network.ha == "proxy"
-    with pytest.raises(model.ClusterFileError, match="ha"):
-        model.load_text(GOOD.replace("ha: proxy", "ha: anycast"))
+    c = model.load_text(GOOD.replace("    apiserver_lb: proxy\n", ""))
+    assert c.spec.network.apiserver_lb == "proxy"
+    with pytest.raises(model.ClusterFileError, match="apiserver_lb"):
+        model.load_text(GOOD.replace("apiserver_lb: proxy", "apiserver_lb: anycast"))
 
 
 def test_ha_and_vip_go_together() -> None:
     """bgp without a VIP, or proxy with one, is a malformed file: later phases must never guess."""
-    bgp = GOOD.replace("    ha: proxy\n", "    ha: bgp\n    vip: 172.23.3.1\n")
+    bgp = GOOD.replace("    apiserver_lb: proxy\n", "    apiserver_lb: bgp\n    vip: 172.23.3.1\n")
     c = model.load_text(bgp)
-    assert c.spec.network.ha == "bgp" and str(c.spec.network.vip) == "172.23.3.1"
+    assert c.spec.network.apiserver_lb == "bgp" and str(c.spec.network.vip) == "172.23.3.1"
     assert str(c.endpoint_ip) == "172.23.3.1"
     assert str(model.load_text(GOOD).endpoint_ip) == "172.22.3.253"
     with pytest.raises(model.ClusterFileError, match="vip"):
-        model.load_text(GOOD.replace("    ha: proxy\n", "    ha: bgp\n"))
+        model.load_text(GOOD.replace("    apiserver_lb: proxy\n", "    apiserver_lb: bgp\n"))
     with pytest.raises(model.ClusterFileError, match="vip"):
-        model.load_text(GOOD.replace("    ha: proxy\n", "    ha: proxy\n    vip: 172.23.3.1\n"))
+        model.load_text(
+            GOOD.replace(
+                "    apiserver_lb: proxy\n", "    apiserver_lb: proxy\n    vip: 172.23.3.1\n"
+            )
+        )
 
 
 def test_node_request_is_frozen_and_sizes_default_to_none() -> None:
