@@ -9,7 +9,8 @@ from typing import Any, Literal
 
 import yaml
 
-from .. import hosts, images, model
+from .. import apiretry, hosts, images, model
+from ..host import Result
 from ..phases import Context, Phase, PhaseFailed, wait_for
 from . import cilium_values, units
 from .kubeadm import kubectl, kubectl_env
@@ -181,16 +182,32 @@ def install_cilium(ctx: Context) -> None:
         " (gVisor sandboxes have no network under netkit; use --datapath veth if you need gVisor)"
     )
     ctx.say(f"  cilium datapath: {datapath}{note if datapath == 'netkit' else ''}")
-    # A partially installed release (interrupted create) is upgraded in place instead of failing.
-    secrets = kubectl(
-        ctx, "-n", "kube-system", "get", "secret", "-l", "owner=helm,name=cilium", "--no-headers"
-    )
-    action = "upgrade" if secrets.stdout.strip() else "install"
-    r = ctx.host.run(
-        cilium_install_argv(ctx, action, datapath),
-        env=kubectl_env(ctx),
-        capture=True,
-        check=False,
+    # A partially installed release (interrupted create, or a try that met a transient apiserver
+    # error) is upgraded in place instead of failing: every try asks again.
+    action = "install"
+
+    def attempt() -> Result:
+        nonlocal action
+        secrets = kubectl(
+            ctx,
+            "-n",
+            "kube-system",
+            "get",
+            "secret",
+            "-l",
+            "owner=helm,name=cilium",
+            "--no-headers",
+        )
+        action = "upgrade" if secrets.stdout.strip() else "install"
+        return ctx.host.run(
+            cilium_install_argv(ctx, action, datapath),
+            env=kubectl_env(ctx),
+            capture=True,
+            check=False,
+        )
+
+    r = apiretry.retrying(
+        attempt, backoff=ctx.options.api_backoff, what="cilium install", say=ctx.say
     )
     out = ctx.log_path("cilium.out")
     ctx.host.write(out, r.stdout + r.stderr)

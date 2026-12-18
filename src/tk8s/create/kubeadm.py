@@ -4,7 +4,7 @@ and join for the rest."""
 import re
 from pathlib import Path
 
-from .. import kubeconfig, model, podman
+from .. import apiretry, kubeconfig, model, podman
 from ..host import Host, Result
 from ..phases import Context, Phase, PhaseFailed, wait_for
 from ..render import template
@@ -19,9 +19,16 @@ def kubectl_env(ctx: Context) -> dict[str, str]:
 
 
 def kubectl(ctx: Context, *args: str, input: str | None = None) -> Result:
-    """kubectl against this cluster's kubeconfig; never raises, the caller reads the Result."""
-    return ctx.host.run(
-        ["kubectl", *args], env=kubectl_env(ctx), input=input, capture=True, check=False
+    """kubectl against this cluster's kubeconfig; never raises, the caller reads the Result.
+    Under create a transient apiserver error is tried again (apiretry)."""
+
+    def once() -> Result:
+        return ctx.host.run(
+            ["kubectl", *args], env=kubectl_env(ctx), input=input, capture=True, check=False
+        )
+
+    return apiretry.retrying(
+        once, backoff=ctx.options.api_backoff, what=f"kubectl {' '.join(args)}", say=ctx.say
     )
 
 

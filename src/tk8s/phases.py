@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import model
+from .apiretry import Backoff
 from .host import Host, HostError
 from .paths import Paths
 from .versions import Versions
@@ -33,6 +34,9 @@ class Options:
     poll: float = 2.0  # seconds between polls while waiting for a node or the LB
     poll_slow: float = 5.0  # seconds between polls while waiting for pods and nodes to be Ready
     verify_timeout: int = 180  # TK_VERIFY_TIMEOUT: seconds to wait for each verify check
+    # create only: retry the apiserver's transient errors. Other verbs poll on their own (start,
+    # verify) or must answer at once (describe, delete), so they leave it None.
+    api_backoff: Backoff | None = None
 
 
 class PhaseFailed(Exception):

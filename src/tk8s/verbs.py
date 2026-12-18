@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from . import delete, hosts, images, lifecycle, model, verify, versions
+from .apiretry import Backoff
 from .args import (
     UsageError,
     apply_mode,
@@ -53,7 +54,7 @@ def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
     topo = any(a == f or a.startswith(f + "=") for a in raw for f in flags)  # --ha bgp, --ha=bgp
     mode = apply_mode(a, raw)
     user = user_cluster_from_file(a, topo) if a.file else user_cluster_from_flags(a)
-    ctx = make_context(dry_run=a.dry_run, verbose=a.verbose, mode=mode)
+    ctx = make_context(dry_run=a.dry_run, verbose=a.verbose, mode=mode, api_retry=True)
     name = user.metadata.name
     existing = load_existing(ctx.paths, name)
     if existing is not None and existing.status is None:
@@ -344,6 +345,7 @@ def make_context(
     assume_yes: bool = False,
     refresh: bool = False,
     mode: str | None = None,
+    api_retry: bool = False,
 ) -> Context:
     paths = Paths.from_env(HOME)
     opts = Options(
@@ -353,6 +355,7 @@ def make_context(
         assume_yes=assume_yes or os.environ.get("TK_ASSUME_YES") == "1",
         refresh=refresh,
         verify_timeout=int(os.environ.get("TK_VERIFY_TIMEOUT") or 180),
+        api_backoff=Backoff() if api_retry else None,
     )
     quiet = not verbose  # the `$ command` lines are -v's; [phase] and result lines always show
     host: Host = DryRunHost(print, quiet=quiet) if dry_run else Host(print, quiet=quiet)
