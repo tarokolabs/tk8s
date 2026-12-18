@@ -10,7 +10,7 @@ from tk8s.create import images as images_phase
 from tk8s.host import FakeHost, Result
 from tk8s.phases import Context, Runner
 
-K8S = "1.37.3"
+K8S = "1.37.4"
 NODE = f"ghcr.io/tarokolabs/tk8s/node:v{K8S}"
 KUBEADM_LIST = (
     f"registry.k8s.io/kube-apiserver:v{K8S}\nregistry.k8s.io/kube-controller-manager:v{K8S}\n"
@@ -24,7 +24,7 @@ CILIUM_DRY = (
     '      image: "quay.io/cilium/cilium-envoy:v1.37.6-1@sha256:cccc"\n'
     '      image: "quay.io/cilium/clustermesh-apiserver:v1.20.4@sha256:dddd"\n'
     '      image: "quay.io/cilium/certgen:v0.4.13@sha256:eeee"\n'
-    '      image: "quay.io/cilium/hubble-relay:v1.20.5@sha256:ffff"\n'
+    '      image: "quay.io/cilium/hubble-relay:v1.20.6@sha256:ffff"\n'
     '      image: "quay.io/cilium/hubble-ui-backend:v0.13.6@sha256:1111"\n'
     '      image: "quay.io/cilium/hubble-ui:v0.13.6@sha256:2222"\n'
 )
@@ -56,7 +56,7 @@ def test_wanted_is_derived_sorted_and_unique(ctx: Context, host: FakeHost) -> No
     w = images.wanted(ctx, K8S)
     assert w == sorted(set(w)) and len(w) == 20
     for img in (
-        "quay.io/cilium/hubble-relay:v1.20.5@sha256:ffff",
+        "quay.io/cilium/hubble-relay:v1.20.6@sha256:ffff",
         "quay.io/cilium/hubble-ui:v0.13.6@sha256:2222",
     ):
         assert img in w
@@ -65,7 +65,7 @@ def test_wanted_is_derived_sorted_and_unique(ctx: Context, host: FakeHost) -> No
     assert f"registry.k8s.io/kube-apiserver:v{K8S}" in w
     assert "quay.io/cilium/cilium:v1.20.4@sha256:aaaa" in w
     assert "registry.k8s.io/metrics-server/metrics-server:v0.9.1" in w
-    assert "docker.io/rancher/local-path-provisioner:v0.0.38" in w
+    assert "docker.io/rancher/local-path-provisioner:v0.0.39" in w
     assert "haproxy" not in " ".join(w) and ctx.versions.verify_alpine in w
     kube = next(c for c in host.calls if c.argv[:2] == ["podman", "run"])
     assert kube.argv[-3:] == ["list", "--kubernetes-version", f"v{K8S}"] and kube.sudo
