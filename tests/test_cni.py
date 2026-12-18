@@ -133,7 +133,7 @@ def test_healthy_cilium_path(ctx: Context, host: FakeHost) -> None:
     crds = str(ctx.paths.home / "manifests" / f"gateway-api.{gw}.yaml")
     assert ["kubectl", "apply", "--server-side", "-f", crds] in a
     assert installs(host)[0][1] == "install"
-    assert ["cilium", "status", "--wait", "--wait-duration", "5m"] in a
+    assert ["cilium", "status", "--wait", "--wait-duration", "600s"] in a
     pool = next(c for c in host.calls if c.argv == ["kubectl", "apply", "-f", "-"])
     assert pool.input is not None and "start: 172.22.0.201" in pool.input
     assert [
@@ -161,14 +161,14 @@ def test_healthy_cilium_path(ctx: Context, host: FakeHost) -> None:
 def test_cilium_never_ready_fails_by_name(ctx: Context, host: FakeHost) -> None:
     healthy(host, ctx)
     host.responses[("cilium", "status")] = Result(1, "", "waiting for cilium")
-    with pytest.raises(PhaseFailed, match="cilium did not become ready within 5 minutes"):
+    with pytest.raises(PhaseFailed, match="cilium did not become ready within 10 minutes"):
         Runner([cni.PHASE], only="cni/install").run(ctx)
 
 
 def test_gatewayclass_not_accepted_fails_by_name(ctx: Context, host: FakeHost) -> None:
     healthy(host, ctx)
     host.responses[("kubectl", "wait", "gatewayclass")] = Result(1, "", "timed out")
-    with pytest.raises(PhaseFailed, match="GatewayClass cilium was not accepted within 120 s"):
+    with pytest.raises(PhaseFailed, match="GatewayClass cilium was not accepted within 2 minutes"):
         Runner([cni.PHASE], only="cni/install").run(ctx)
 
 
@@ -326,3 +326,23 @@ def test_user_cilium_values_follow_tkctls_in_the_argv(ctx: Context) -> None:
     assert argv.index("hubble.peerService.clusterDomain=demo.k8s") < argv.index(
         "debug.enabled=true"
     )
+
+
+def test_cilium_waits_ten_minutes_scaled(ctx: Context, host: FakeHost) -> None:
+    healthy(host, ctx)
+    ctx.options.wait_scale = 2
+    host.responses[("cilium", "status")] = Result(1, "", "timeout")
+    with pytest.raises(PhaseFailed, match="cilium did not become ready within 20 minutes"):
+        cni.install_cilium(ctx)
+    status = next(c.argv for c in host.calls if c.argv[:2] == ["cilium", "status"])
+    assert status[-2:] == ["--wait-duration", "1200s"]
+
+
+def test_gatewayclass_wait_is_scaled(ctx: Context, host: FakeHost) -> None:
+    healthy(host, ctx)
+    ctx.options.wait_scale = 1.5
+    host.responses[("kubectl", "wait", "gatewayclass")] = Result(1, "", "timed out")
+    with pytest.raises(PhaseFailed, match="GatewayClass cilium was not accepted within 3 minutes"):
+        cni.install_cilium(ctx)
+    wait = next(c.argv for c in host.calls if c.argv[:2] == ["kubectl", "wait"])
+    assert "--timeout=180s" in wait

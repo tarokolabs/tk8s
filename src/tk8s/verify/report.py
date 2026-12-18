@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..create import kubeadm
-from ..phases import Context, poll_until
+from ..phases import Context, poll_until, scaled, stretch
 
 NS = "tk-verify"
 
@@ -37,7 +37,16 @@ class Report:
 
     @property
     def timeout(self) -> int:
-        return self.ctx.options.verify_timeout
+        """TK_VERIFY_TIMEOUT, stretched by TK_WAIT_SCALE."""
+        return scaled(self.ctx, self.ctx.options.verify_timeout)
+
+    def tries(self, n: int) -> int:
+        """A fixed number of tries of a check, stretched by TK_WAIT_SCALE."""
+        return stretch(n, self.ctx.options.wait_scale)
+
+    def limit(self, seconds: int) -> int:
+        """A fixed limit of a check, stretched by TK_WAIT_SCALE."""
+        return scaled(self.ctx, seconds)
 
     def kubectl(self, *args: str, input: str | None = None) -> tuple[int, str]:
         r = kubeadm.kubectl(self.ctx, *args, input=input)

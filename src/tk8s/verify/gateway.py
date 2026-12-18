@@ -8,7 +8,9 @@ from .report import NS, Report
 
 
 def check_gatewayclass(r: Report) -> None:
-    rc, _ = r.kubectl("wait", "gatewayclass", "cilium", "--for=condition=Accepted", "--timeout=60s")
+    rc, _ = r.kubectl(
+        "wait", "gatewayclass", "cilium", "--for=condition=Accepted", f"--timeout={r.limit(60)}s"
+    )
     if rc == 0:
         r.ok("GatewayClass cilium Accepted")
     else:
@@ -52,7 +54,7 @@ def check_httproute(r: Report) -> None:
         return
     c = r.ctx.require_cluster()
     host = ""
-    for _ in range(6):
+    for _ in range(r.tries(6)):
         host = r.ctx.host.run(
             [
                 "curl",
@@ -111,7 +113,7 @@ def check_tcproute(r: Report) -> None:
     if not r.gateway_ip:
         return
     tcp = ""
-    for _ in range(6):
+    for _ in range(r.tries(6)):
         tcp = r.ctx.host.run(
             ["curl", "-s", "-m", "8", f"http://{r.gateway_ip}:9000/hostname"],
             capture=True,

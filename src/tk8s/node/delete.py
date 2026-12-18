@@ -9,7 +9,7 @@ from ..create import kubeadm, nodefs, router, units
 from ..delete import node_volumes_gone, remove_containers, remove_node_volumes
 from ..host import Host
 from ..lifecycle import ClusterError
-from ..phases import Context, Phase, PhaseFailed, confirm, wait_for
+from ..phases import Context, Phase, PhaseFailed, confirm, scaled, wait_for
 from .common import find, require_node, unit_file, without_node
 
 
@@ -45,7 +45,12 @@ def drain_run(ctx: Context) -> None:
     going away either way."""
     n = require_node(ctx)
     r = kubeadm.kubectl(
-        ctx, "drain", n, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=120s"
+        ctx,
+        "drain",
+        n,
+        "--ignore-daemonsets",
+        "--delete-emptydir-data",
+        f"--timeout={scaled(ctx, 120)}s",
     )
     if r.returncode != 0:
         why = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "unknown"
@@ -72,14 +77,14 @@ def _wait_router_forgot(ctx: Context, n: model.Node) -> None:
         last[:] = router.any_routes_to(ctx, c, n)
         return not last
 
-    def still() -> str:
+    def still(limit: str) -> str:
         verb = "sends" if len(last) == 1 else "send"
         return (
-            f"{', '.join(last)} still {verb} apiserver connections to {n.name} after 30 s "
+            f"{', '.join(last)} still {verb} apiserver connections to {n.name} after {limit} "
             f"(podman exec {last[0]} {router.show_path(c)})"
         )
 
-    wait_for(forgotten, rounds=16, delay=ctx.options.poll, failure=still)
+    wait_for(ctx, forgotten, seconds=30, failure=still)
 
 
 DRAIN = Phase(

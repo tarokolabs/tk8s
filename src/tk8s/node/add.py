@@ -112,10 +112,13 @@ def ready_done(ctx: Context) -> bool:
 def ready_run(ctx: Context) -> None:
     n = node_of(ctx)
     wait_for(
+        ctx,
         lambda: node_ready(ctx, n.name),
-        rounds=60,
-        delay=ctx.options.poll_slow,
-        failure=lambda: f"{n.name} is not Ready after 5 minutes (kubectl describe node {n.name})",
+        seconds=300,
+        slow=True,
+        failure=lambda limit: (
+            f"{n.name} is not Ready after {limit} (kubectl describe node {n.name})"
+        ),
     )
     if n.role == "control-plane":
         kubeadm.untaint_control_planes(ctx)

@@ -50,7 +50,8 @@ def check_ingress(r: Report) -> None:
         r.ng("Ingress address", "cilium-ingress has no LoadBalancer IP")
         return
     host = ""
-    for _ in range(6):  # the route is programmed a little after the address, as with the Gateway
+    # the route is programmed a little after the address, as with the Gateway
+    for _ in range(r.tries(6)):
         host = r.ctx.host.run(
             [
                 "curl",

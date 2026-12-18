@@ -67,7 +67,7 @@ def test_connect_enables_connects_waits_probes_and_records(tmp_path: Path) -> No
     # status --wait after each enable (certgen has to issue the certificates connect reads)
     # and again after connect, for the connections themselves
     status = [c for c in ha.calls if c.argv[:3] == ["cilium", "clustermesh", "status"]]
-    assert [c.argv[3:] for c in status] == [["--wait", "--wait-duration", "5m"]] * 4
+    assert [c.argv[3:] for c in status] == [["--wait", "--wait-duration", "300s"]] * 4
     assert [c.env["KUBECONFIG"] for c in status] == [
         f"{a.state_dir}/kubeconfig",
         f"{b.state_dir}/kubeconfig",

@@ -109,7 +109,7 @@ def run(ctx: Context, only: str | None = None) -> int:
         raise PhaseFailed(f"unknown phase {only!r}; phases: {', '.join(n for n, _, _ in CHECKS)}")
     r = Report(ctx)
     ctx.say(f"verify {c.name} ({len(c.spec.nodes)} nodes, timeout {r.timeout}s)")
-    r.kubectl("delete", "ns", NS, "--ignore-not-found", "--wait=true", "--timeout=60s")
+    r.kubectl("delete", "ns", NS, "--ignore-not-found", "--wait=true", f"--timeout={r.limit(60)}s")
     try:
         if r.kubectl("create", "ns", NS)[0] != 0:
             r.ng(f"create namespace {NS}")
@@ -139,7 +139,7 @@ def run(ctx: Context, only: str | None = None) -> int:
             "--all",
             "--ignore-not-found",
             "--wait=true",
-            "--timeout=60s",
+            f"--timeout={r.limit(60)}s",
         )
         r.kubectl("delete", "ns", NS, "--ignore-not-found", "--wait=false")
         ctx.say("")

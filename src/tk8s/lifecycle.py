@@ -10,7 +10,7 @@ from .create.kubeadm import kubectl
 from .describe_mesh import describe_mesh
 from .describe_router import describe_router
 from .host import Host, HostError
-from .phases import Context, poll_until
+from .phases import Context, poll_until, rounds_for
 
 
 class ClusterError(Exception):
@@ -371,7 +371,7 @@ def start(ctx: Context, c: model.Cluster) -> None:
         fresh = [row for row in rows if len(row) == 3 and row[1] == "True" and row[2] > since]
         return bool(rows) and len(fresh) == len(rows)
 
-    poll_until(all_fresh, rounds=90, delay=ctx.options.poll_slow)
+    poll_until(all_fresh, rounds=rounds_for(ctx, 450, slow=True), delay=ctx.options.poll_slow)
     r = kubectl(ctx, "get", "nodes", "--no-headers")
     for line in r.stdout.splitlines():
         fields = line.split()

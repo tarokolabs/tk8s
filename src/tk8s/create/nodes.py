@@ -91,17 +91,20 @@ def wait_node(ctx: Context, node: str) -> None:
         return last[-1] in ("running", "degraded")
 
     wait_for(
+        ctx,
         systemd_up,
-        rounds=90,
-        delay=ctx.options.poll,
-        failure=lambda: f"{node} did not reach a running systemd state (journalctl -u {node})",
+        seconds=180,
+        failure=lambda limit: (
+            f"{node} did not reach a running systemd state within {limit} (journalctl -u {node})"
+        ),
     )
     wait_for(
+        ctx,
         lambda: podman.node_active(ctx, node, "crio"),
-        rounds=60,
-        delay=ctx.options.poll,
-        failure=lambda: (
-            f"{node}: crio did not become active (podman exec {node} journalctl -u crio)"
+        seconds=120,
+        failure=lambda limit: (
+            f"{node}: crio did not become active within {limit} "
+            f"(podman exec {node} journalctl -u crio)"
         ),
     )
     ctx.say(f"  {node}: systemd {last[-1]}, crio active")

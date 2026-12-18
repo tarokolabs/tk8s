@@ -7,7 +7,7 @@ import hashlib
 from pathlib import Path
 
 from .. import podman
-from ..phases import Context, Phase, PhaseFailed
+from ..phases import Context, Phase, PhaseFailed, WaitTimeout, duration, scaled
 from .kubeadm import kubectl
 
 GVISOR_RC = (
@@ -28,9 +28,10 @@ def _exists(ctx: Context, *args: str) -> bool:
 
 
 def _rollout(ctx: Context, ns: str, deploy: str, what: str, hint: str) -> None:
-    r = kubectl(ctx, "rollout", "status", "-n", ns, f"deploy/{deploy}", "--timeout=300s")
+    limit = scaled(ctx, 300)
+    r = kubectl(ctx, "rollout", "status", "-n", ns, f"deploy/{deploy}", f"--timeout={limit}s")
     if r.returncode != 0:
-        raise PhaseFailed(f"{what} did not become ready ({hint})")
+        raise WaitTimeout(f"{what} did not become ready within {duration(limit)} ({hint})")
 
 
 # ---- runtimeclass

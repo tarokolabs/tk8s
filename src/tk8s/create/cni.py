@@ -11,7 +11,7 @@ import yaml
 
 from .. import apiretry, hosts, images, model
 from ..host import Result
-from ..phases import Context, Phase, PhaseFailed, wait_for
+from ..phases import Context, Phase, PhaseFailed, WaitTimeout, duration, scaled, wait_for
 from . import cilium_values, units
 from .kubeadm import kubectl, kubectl_env
 
@@ -213,8 +213,9 @@ def install_cilium(ctx: Context) -> None:
     ctx.host.write(out, r.stdout + r.stderr)
     if r.returncode != 0:
         raise PhaseFailed(f"cilium {action} failed (see {out})")
+    limit = scaled(ctx, 600)
     st = ctx.host.run(
-        ["cilium", "status", "--wait", "--wait-duration", "5m"],
+        ["cilium", "status", "--wait", "--wait-duration", f"{limit}s"],
         env=kubectl_env(ctx),
         capture=True,
         check=False,
@@ -222,24 +223,26 @@ def install_cilium(ctx: Context) -> None:
     ctx.host.write(ctx.log_path("cilium-status.out"), st.stdout + st.stderr)
     if st.returncode != 0:
         tail = "\n".join((st.stdout + st.stderr).splitlines()[-20:])
-        raise PhaseFailed(
-            f"cilium did not become ready within 5 minutes (see {out} and cilium status)\n{tail}"
+        raise WaitTimeout(
+            f"cilium did not become ready within {duration(limit)} (see {out} and cilium status)"
+            f"\n{tail}"
         )
     ctx.say(f"  cilium {v.cilium} ok ({action})")
     _kubectl(ctx, "apply", "-f", "-", input=lb_pool_manifest(ctx))
     ctx.say(f"  LB-IPAM pool {c.spec.network.lb_range}")
+    gw_limit = scaled(ctx, 120)
     accepted = _kubectl(
         ctx,
         "wait",
         "gatewayclass",
         "cilium",
         "--for=condition=Accepted",
-        "--timeout=120s",
+        f"--timeout={gw_limit}s",
         check=False,
     )
     if accepted != 0:
-        raise PhaseFailed(
-            "GatewayClass cilium was not accepted within 120 s "
+        raise WaitTimeout(
+            f"GatewayClass cilium was not accepted within {duration(gw_limit)} "
             "(kubectl describe gatewayclass cilium)"
         )
     ctx.say("  GatewayClass cilium accepted")
@@ -280,11 +283,12 @@ def nodes_ready_run(ctx: Context) -> None:
         return pending == []
 
     wait_for(
+        ctx,
         all_ready,
-        rounds=60,
-        delay=ctx.options.poll_slow,
-        failure=lambda: (
-            "nodes are not Ready after 5 minutes: "
+        seconds=300,
+        slow=True,
+        failure=lambda limit: (
+            f"nodes are not Ready after {limit}: "
             f"{' '.join(pending) if pending else 'kubectl get nodes failed'}"
         ),
     )

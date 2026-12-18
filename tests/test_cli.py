@@ -1085,3 +1085,56 @@ def test_kubeadm_config_flag_over_a_file_is_still_checked(
         capsys, "create", "cluster", "-f", str(f), "--kubeadm-config", str(k), "--dry-run"
     )
     assert rc == 1 and "tkctl manages ClusterConfiguration.apiServer;" in out
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "inf", "nan"])
+def test_a_bad_wait_scale_is_a_usage_error(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("TK_WAIT_SCALE", value)
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 1 and "Traceback" not in out
+    assert f"TK_WAIT_SCALE must be a positive number, got {value!r}" in out
+
+
+def test_wait_scale_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tk8s import verbs
+
+    assert verbs.make_context().options.wait_scale == 1
+    monkeypatch.setenv("TK_WAIT_SCALE", "2.5")
+    assert verbs.make_context().options.wait_scale == 2.5
+
+
+def test_a_failed_create_says_a_rerun_resumes(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tk8s import phases
+    from tk8s.phases import WaitTimeout
+
+    def boom(self: object, ctx: object) -> None:
+        raise WaitTimeout("[cni/install] cilium did not become ready within 10 minutes")
+
+    monkeypatch.setattr(phases.Runner, "run", boom)
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 1
+    assert "cilium did not become ready within 10 minutes\n" in out
+    assert (
+        "rerun the same command to resume from this phase; on a slow machine, TK_WAIT_SCALE=3 "
+        "gives every wait three times as long" in out
+    )
+
+
+def test_a_failure_that_is_not_a_wait_gets_no_rerun_hint(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preflight refusal or a typo in --phase fails the same way on a rerun."""
+    from tk8s import phases
+    from tk8s.phases import PhaseFailed
+
+    def boom(self: object, ctx: object) -> None:
+        raise PhaseFailed("[preflight] node needs 8 CPUs, the host has 4")
+
+    monkeypatch.setattr(phases.Runner, "run", boom)
+    rc, out = run(capsys, "create", "cluster", "--dry-run")
+    assert rc == 1 and "the host has 4" in out
+    assert "rerun" not in out and "TK_WAIT_SCALE" not in out

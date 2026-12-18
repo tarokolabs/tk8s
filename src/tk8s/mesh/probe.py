@@ -6,7 +6,7 @@ installs for a new peer take a few seconds."""
 
 from .. import podman
 from ..create.kubeadm import kubectl
-from ..phases import Context, poll_until
+from ..phases import Context, poll_until, scaled
 
 
 def _name(ctx: Context) -> str:
@@ -66,7 +66,15 @@ def pod_ping(src: Context, dst: Context) -> str | None:
         f"http://{ip}:8181/ready",
     )
     # synchronous: --rm deletes in the background and a retry would meet AlreadyExists
-    kubectl(src, "delete", "pod", pod, "--ignore-not-found", "--wait=true", "--timeout=30s")
+    kubectl(
+        src,
+        "delete",
+        "pod",
+        pod,
+        "--ignore-not-found",
+        "--wait=true",
+        f"--timeout={scaled(src, 30)}s",
+    )
     if r.returncode == 0:
         return None
     return f"{_name(src)} -> {_name(dst)}: pod {ip} unreachable from a pod in {_name(src)}"

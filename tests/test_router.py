@@ -73,7 +73,7 @@ def test_wait_names_the_router_logs_when_vyos_never_finishes(ctx: Context, host:
     host.responses[("podman", "exec", "demo-router", "cat", "/tmp/vyos-config-status")] = Result(
         1, "", ""
     )
-    with pytest.raises(PhaseFailed, match="demo-router did not finish booting within 60 s"):
+    with pytest.raises(PhaseFailed, match="demo-router did not finish booting within 3 minutes"):
         router.wait(ctx)
 
 
@@ -359,3 +359,14 @@ def test_wait_waits_for_every_router(two_router_ctx: Context, host: FakeHost) ->
     router.wait(two_router_ctx)
     assert "  demo-router-1: VyOS up, 3 control plane peer(s) at 172.22.0.251" in host.lines
     assert "  demo-router-2: VyOS up, 3 control plane peer(s) at 172.22.0.252" in host.lines
+
+
+def test_router_boot_limit_follows_the_wait_scale(ctx: Context, host: FakeHost) -> None:
+    ctx.options.wait_scale = 2
+    host.responses[("podman", "exec", "demo-router", "cat", "/tmp/vyos-config-status")] = Result(
+        1, "", ""
+    )
+    with pytest.raises(PhaseFailed, match="demo-router did not finish booting within 6 minutes"):
+        router.wait(ctx)
+    cats = [c for c in host.calls if c.argv[-1] == "/tmp/vyos-config-status"]
+    assert len(cats) == 180
