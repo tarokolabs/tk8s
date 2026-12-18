@@ -112,12 +112,13 @@ def wait_router_ready(ctx: Context) -> None:
         return r.stdout.strip() == "ok"
 
     wait_for(
+        ctx,
         ready,
-        rounds=30,
-        delay=ctx.options.poll,
-        failure=lambda: (
+        seconds=180,
+        failure=lambda limit: (
             f"the apiserver at {endpoint} (via {' or '.join(r.name for r in c.routers)}) "
-            f"answered no readyz within 60 s (podman exec {c.routers[0].name} {router.show(c)})"
+            f"answered no readyz within {limit} "
+            f"(podman exec {c.routers[0].name} {router.show(c)})"
         ),
     )
 
@@ -283,10 +284,12 @@ def join_node(ctx: Context, node: model.Node, join: str, key: str) -> None:
     # kubeadm join returns before the kubelet has registered the Node object; the join phases'
     # done() checks ask for it right away, so wait here (a worker takes a second or two).
     wait_for(
+        ctx,
         lambda: joined(ctx, node.name),
-        rounds=30,
-        delay=ctx.options.poll,
-        failure=lambda: f"{node.name} did not register as a Node after kubeadm join",
+        seconds=120,
+        failure=lambda limit: (
+            f"{node.name} did not register as a Node within {limit} after kubeadm join"
+        ),
     )
     ctx.say(f"  {node.name} joined ({node.role})")
 

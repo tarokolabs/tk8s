@@ -963,3 +963,12 @@ def test_hubble_check_fails_when_the_agent_holds_no_flows(ctx: Context, host: Fa
     )
     assert verify.run(ctx, only="hubble") == 1
     assert "FAIL  hubble flows — agent reports no flows" in host.lines
+
+
+def test_verify_limits_follow_the_wait_scale(ctx: Context) -> None:
+    from tk8s.verify.report import Report
+
+    ctx.options.verify_timeout = 180
+    ctx.options.wait_scale = 1.5
+    r = Report(ctx)
+    assert r.timeout == 270 and r.limit(60) == 90 and r.tries(6) == 9

@@ -11,7 +11,10 @@ from tk8s.phases import (
     PhaseFailed,
     Runner,
     confirm,
+    duration,
     poll_until,
+    rounds_for,
+    scaled,
     tree,
     wait_for,
 )
@@ -215,19 +218,71 @@ def test_confirm_takes_y_refuses_the_rest_and_eof(
     confirm(ctx, "never asked", PhaseFailed)
 
 
-def test_wait_for_polls_rounds_times_then_fails_with_the_callers_message(
+def counted(probes: list[int]) -> bool:
+    """A probe that never holds and counts its calls."""
+    probes.append(1)
+    return False
+
+
+def test_wait_for_polls_until_the_limit_then_fails_with_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    make_ctx(tmp_path)
+    ctx, _ = make_ctx(tmp_path)
+    ctx.options.poll = 2.0
     slept: list[float] = []
     monkeypatch.setattr(time, "sleep", slept.append)
     seen = iter([False, False, True])
-    wait_for(lambda: next(seen), rounds=5, delay=2.0, failure=lambda: "never")
+    wait_for(ctx, lambda: next(seen), seconds=10, failure=lambda limit: "never")
     assert slept == [2.0, 2.0]  # no sleep after the probe that held
-    with pytest.raises(PhaseFailed, match="gave up after 3"):
-        wait_for(lambda: False, rounds=3, delay=0.5, failure=lambda: "gave up after 3")
-    assert slept == [2.0, 2.0, 0.5, 0.5]  # rounds - 1 sleeps, none after the last probe
+    probes: list[int] = []
+    with pytest.raises(PhaseFailed, match="gave up within 6 s"):
+        wait_for(
+            ctx,
+            lambda: counted(probes),
+            seconds=6,
+            failure=lambda limit: f"gave up within {limit}",
+        )
+    assert len(probes) == 3  # 6 s at the nominal 2 s apart
     assert poll_until(lambda: False, rounds=0, delay=0) is False
+
+
+def test_the_limit_counts_rounds_at_the_nominal_interval(tmp_path: Path) -> None:
+    """Tests poll with no sleep; the rounds stay what the limit means at 2 s (5 s slow)."""
+    ctx, _ = make_ctx(tmp_path)
+    assert rounds_for(ctx, 60) == 30
+    assert rounds_for(ctx, 300, slow=True) == 60
+    assert rounds_for(ctx, 30) == 15
+    ctx.options.wait_scale = 3
+    assert rounds_for(ctx, 60) == 90 and scaled(ctx, 120) == 360
+    ctx.options.wait_scale = 0.01
+    assert rounds_for(ctx, 60) == 1 and scaled(ctx, 60) == 1
+    ctx.options.wait_scale = 1.1  # 180 x 1.1 is 198.00000000000003 in floats
+    assert scaled(ctx, 180) == 198
+    ctx.options.wait_scale = 2.2
+    assert scaled(ctx, 180) == 396
+
+
+def test_wait_scale_stretches_the_limit_and_the_message(tmp_path: Path) -> None:
+    ctx, _ = make_ctx(tmp_path)
+    ctx.options.wait_scale = 2
+    probes: list[int] = []
+    with pytest.raises(PhaseFailed, match="within 6 minutes"):
+        wait_for(
+            ctx,
+            lambda: counted(probes),
+            seconds=180,
+            failure=lambda limit: f"within {limit}",
+        )
+    assert len(probes) == 180
+
+
+def test_duration_reads_like_the_messages_always_did() -> None:
+    assert duration(60) == "60 s"
+    assert duration(90) == "90 s"
+    assert duration(120) == "2 minutes"
+    assert duration(180) == "3 minutes"
+    assert duration(150) == "150 s"
+    assert duration(600) == "10 minutes"
 
 
 # ---- several hosts

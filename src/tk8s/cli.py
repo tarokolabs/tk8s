@@ -111,7 +111,9 @@ Environment:
   TK_ASSUME_YES=1        skip confirmation prompts (same as --yes)
   TK_OFFLINE=1           never download: create and pull images fail on a missing image instead
                          of pulling
-  TK_VERIFY_TIMEOUT      seconds to wait for each verify check (default 180)
+  TK_VERIFY_TIMEOUT      seconds to wait for each verify check (default 180, times TK_WAIT_SCALE)
+  TK_WAIT_SCALE          multiply every wait limit (create, start, verify, node, mesh) by this
+                         positive number, for slow machines (default 1)
 """
 
 KNOWN_VERBS = {

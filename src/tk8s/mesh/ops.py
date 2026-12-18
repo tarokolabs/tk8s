@@ -8,10 +8,10 @@ from collections.abc import Callable
 
 from .. import images, lifecycle
 from ..create.kubeadm import kubectl
-from ..phases import Context, poll_until
+from ..phases import Context, duration, poll_until, rounds_for, scaled
 from . import MeshError, checks, probe, services
 
-STATUS_WAIT = "5m"
+STATUS_WAIT = 300  # seconds, before TK_WAIT_SCALE
 
 
 def _name(ctx: Context) -> str:
@@ -80,10 +80,10 @@ def enable(ctx: Context, op: Context | None = None) -> None:
     if r.returncode != 0:
         tail = (r.stderr.strip() or r.stdout.strip()).splitlines()[-1:]
         raise MeshError(f"cluster {c.name}: cilium clustermesh enable failed: {' '.join(tail)}")
-    if not poll_until(lambda: enabled(ctx), rounds=60, delay=ctx.options.poll):
+    if not poll_until(lambda: enabled(ctx), rounds=rounds_for(ctx, 120), delay=ctx.options.poll):
         raise MeshError(
             f"cluster {c.name}: clustermesh-apiserver did not get {c.spec.network.mesh} within "
-            "2 minutes (kubectl -n kube-system get svc clustermesh-apiserver)"
+            f"{duration(scaled(ctx, 120))} (kubectl -n kube-system get svc clustermesh-apiserver)"
         )
 
 
@@ -91,8 +91,9 @@ def wait_status(ctx: Context, op: Context | None = None) -> None:
     """cilium clustermesh status --wait, run on the operator; its output lands in the
     cluster's logs/clustermesh.out."""
     c = ctx.require_cluster()
+    limit = scaled(ctx, STATUS_WAIT)
     r = (op or ctx).host.run(
-        ["cilium", "clustermesh", "status", "--wait", "--wait-duration", STATUS_WAIT],
+        ["cilium", "clustermesh", "status", "--wait", "--wait-duration", f"{limit}s"],
         env=kubeconfig_env([ctx]),
         capture=True,
         check=False,
@@ -100,7 +101,9 @@ def wait_status(ctx: Context, op: Context | None = None) -> None:
     out = ctx.log_path("clustermesh.out")
     (op or ctx).host.write(out, r.stdout + r.stderr)
     if r.returncode != 0:
-        raise MeshError(f"cluster {c.name}: clustermesh not ready within 5 minutes (see {out})")
+        raise MeshError(
+            f"cluster {c.name}: clustermesh not ready within {duration(limit)} (see {out})"
+        )
 
 
 def record_peers(ctx: Context, peers: list[str]) -> None:
@@ -152,7 +155,9 @@ def connect(ctxs: list[Context]) -> None:
     failures: list[str] = []
     for i, a in enumerate(ctxs):
         for b in ctxs[i + 1 :]:
-            failures += probe.probe_pair(a, b, rounds=12, delay=op.options.poll_slow)
+            failures += probe.probe_pair(
+                a, b, rounds=rounds_for(op, 60, slow=True), delay=op.options.poll_slow
+            )
     for f in failures:
         op.say(f"  FAIL  {f}")
     names = [_name(c) for c in ctxs]

@@ -9,6 +9,7 @@ host would make the version an empty string under --dry-run.
 """
 
 import dataclasses
+import math
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -33,6 +34,7 @@ class Options:
     retry_delay: float = 5.0  # seconds between the two attempts of a pull
     poll: float = 2.0  # seconds between polls while waiting for a node or the LB
     poll_slow: float = 5.0  # seconds between polls while waiting for pods and nodes to be Ready
+    wait_scale: float = 1.0  # TK_WAIT_SCALE: every wait limit times this (slow machines)
     verify_timeout: int = 180  # TK_VERIFY_TIMEOUT: seconds to wait for each verify check
     # create only: retry the apiserver's transient errors. Other verbs poll on their own (start,
     # verify) or must answer at once (describe, delete), so they leave it None.
@@ -41,6 +43,11 @@ class Options:
 
 class PhaseFailed(Exception):
     pass
+
+
+class WaitTimeout(PhaseFailed):
+    """Something did not become ready within its limit: a rerun resumes, and a slow machine can
+    stretch the limits (create says how)."""
 
 
 @dataclass
@@ -211,16 +218,48 @@ def poll_until(probe: Callable[[], bool], *, rounds: int, delay: float) -> bool:
     return False
 
 
+# the intervals the limits are counted in: Options.poll and poll_slow as shipped. A test that
+# polls with no sleep still probes as many times as the limit means
+POLL = 2.0
+POLL_SLOW = 5.0
+
+
+def scaled(ctx: Context, seconds: float) -> int:
+    """A wait limit in seconds, stretched by TK_WAIT_SCALE; at least one."""
+    return stretch(seconds, ctx.options.wait_scale)
+
+
+def stretch(n: float, scale: float) -> int:
+    """n times scale, rounded up, at least one; rounded to a millionth first, so 180 x 1.1 is
+    198, not 199 by float error."""
+    return max(1, math.ceil(round(n * scale, 6)))
+
+
+def duration(seconds: int) -> str:
+    """A limit as the messages say it: whole minutes from two on, seconds otherwise."""
+    if seconds >= 120 and seconds % 60 == 0:
+        return f"{seconds // 60} minutes"
+    return f"{seconds} s"
+
+
+def rounds_for(ctx: Context, seconds: float, *, slow: bool = False) -> int:
+    """How many probes a limit of seconds (scaled) is, POLL (POLL_SLOW) apart."""
+    return max(1, math.ceil(scaled(ctx, seconds) / (POLL_SLOW if slow else POLL)))
+
+
 def wait_for(
+    ctx: Context,
     probe: Callable[[], bool],
     *,
-    rounds: int,
-    delay: float,
-    failure: Callable[[], str],
+    seconds: float,
+    slow: bool = False,
+    failure: Callable[[str], str],
 ) -> None:
-    """poll_until, and PhaseFailed with the caller's message when the probe never held."""
-    if not poll_until(probe, rounds=rounds, delay=delay):
-        raise PhaseFailed(failure())
+    """probe() until it holds, for up to ``seconds`` (scaled); PhaseFailed with the caller's
+    message, which gets the limit as it reads ("3 minutes"), when it never did."""
+    delay = ctx.options.poll_slow if slow else ctx.options.poll
+    if not poll_until(probe, rounds=rounds_for(ctx, seconds, slow=slow), delay=delay):
+        raise WaitTimeout(failure(duration(scaled(ctx, seconds))))
 
 
 def confirm(ctx: Context, question: str, aborted: type[Exception]) -> None:

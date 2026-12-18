@@ -113,7 +113,7 @@ def test_init_fails_when_the_router_never_reports_healthy(ctx: Context, host: Fa
     with pytest.raises(
         PhaseFailed,
         match=r"the apiserver at 172\.22\.0\.253 \(via demo-router\) answered no readyz within "
-        r"60 s \(podman exec demo-router /opt/vyatta/bin/vyatta-op-cmd-wrapper show haproxy\)",
+        r"3 minutes \(podman exec demo-router /opt/vyatta/bin/vyatta-op-cmd-wrapper show haproxy\)",
     ):
         kubeadm.init_run(ctx)  # init is "done" (admin.conf exists) but still waits for the router
 
@@ -293,7 +293,7 @@ def test_kubeconfig_waits_for_the_apiserver_through_the_router(
     assert len(curls) == 3 and ctx.state_dir / "kubeconfig" in host.files
     host.calls.clear()
     host.responses[("curl",)] = Result(0, "", "")
-    with pytest.raises(PhaseFailed, match="answered no readyz within 60 s"):
+    with pytest.raises(PhaseFailed, match="answered no readyz within 3 minutes"):
         kubeadm.kubeconfig_run(ctx)
 
 
@@ -398,7 +398,8 @@ def test_bgp_wait_router_ready_names_the_bgp_command_on_timeout(
     )
     with pytest.raises(
         PhaseFailed,
-        match=r"the apiserver at 172\.23\.0\.1 \(via demo-router\) answered no readyz within 60 s "
+        match=r"the apiserver at 172\.23\.0\.1 \(via demo-router\) answered no readyz within "
+        r"3 minutes "
         r"\(podman exec demo-router vtysh -c 'show bgp summary'\)",
     ):
         kubeadm.wait_router_ready(bgp_ctx)

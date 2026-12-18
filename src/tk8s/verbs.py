@@ -2,6 +2,7 @@
 module that owns it, print the closing lines."""
 
 import argparse
+import math
 import os
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .node import add as node_add
 from .node import common as node_common
 from .node import delete as node_delete
 from .paths import Paths
-from .phases import Context, Options, Runner, tk8s_version, tree
+from .phases import Context, Options, Runner, WaitTimeout, tk8s_version, tree
 
 HOME = Path(__file__).resolve().parents[2]
 
@@ -103,7 +104,13 @@ def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
     )
     phases = DRY_RUN_PHASES if a.dry_run else PHASES
     skip = {s for s in a.skip_phases.split(",") if s}
-    Runner(phases, only=a.phase, skip=skip).run(ctx)
+    try:
+        Runner(phases, only=a.phase, skip=skip).run(ctx)
+    except WaitTimeout as err:
+        raise WaitTimeout(
+            f"{err}\nrerun the same command to resume from this phase; on a slow machine, "
+            "TK_WAIT_SCALE=3 gives every wait three times as long"
+        ) from err
     if a.dry_run or a.phase:
         return 0
     c = ctx.require_cluster()
@@ -338,6 +345,18 @@ def cmd_images(verb: str, a: argparse.Namespace) -> int:
 # ---- wiring
 
 
+def wait_scale_env() -> float:
+    """TK_WAIT_SCALE: a positive number every wait limit is multiplied by; 1 when unset."""
+    raw = os.environ.get("TK_WAIT_SCALE") or "1"
+    try:
+        v = float(raw)
+    except ValueError:
+        v = 0.0
+    if not math.isfinite(v) or v <= 0:
+        raise UsageError(f"TK_WAIT_SCALE must be a positive number, got {raw!r}")
+    return v
+
+
 def make_context(
     *,
     dry_run: bool = False,
@@ -356,6 +375,7 @@ def make_context(
         refresh=refresh,
         verify_timeout=int(os.environ.get("TK_VERIFY_TIMEOUT") or 180),
         api_backoff=Backoff() if api_retry else None,
+        wait_scale=wait_scale_env(),
     )
     quiet = not verbose  # the `$ command` lines are -v's; [phase] and result lines always show
     host: Host = DryRunHost(print, quiet=quiet) if dry_run else Host(print, quiet=quiet)

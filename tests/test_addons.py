@@ -221,3 +221,14 @@ def test_rollout_failure_names_the_addon(ctx: Context, host: FakeHost) -> None:
     host.responses[("kubectl", "rollout", "status")] = Result(1, "", "timed out")
     with pytest.raises(PhaseFailed, match="local-path-provisioner did not become ready"):
         Runner([addons.PHASE], only="addons/local-path").run(ctx)
+
+
+def test_rollout_limit_follows_the_wait_scale(ctx: Context, host: FakeHost) -> None:
+    from tk8s.phases import WaitTimeout
+
+    ctx.options.wait_scale = 2
+    host.responses[("kubectl", "rollout", "status")] = Result(1, "", "timed out")
+    with pytest.raises(WaitTimeout, match="did not become ready within 10 minutes"):
+        addons._rollout(ctx, "kube-system", "metrics-server", "metrics-server", "hint")
+    call = next(c.argv for c in host.calls if c.argv[:3] == ["kubectl", "rollout", "status"])
+    assert "--timeout=600s" in call
