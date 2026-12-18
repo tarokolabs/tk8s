@@ -1,5 +1,5 @@
 [plan] resolve cluster.yaml: defaults, subnet, node names
-  mode ha: --control-planes 3 --workers 3 --ha bgp --routers 2
+  preset ha: --control-planes 3 --workers 3 --apiserver-lb bgp --routers 2
   cluster multi: 3 control planes + 3 workers, K8s 1.37.4, subnet 192.168.1.0/24
   host a: eth0 (this host, shim 192.168.1.67)
   host b: eth0
@@ -21,7 +21,7 @@ spec:
     nodes: 192.168.1.0/24
     gateway: 192.168.1.1
     router: 192.168.1.64
-    ha: bgp
+    apiserver_lb: bgp
     routers: 2
     vip: 172.23.0.1
     lb_range: 192.168.1.85-192.168.1.89
@@ -109,7 +109,7 @@ spec:
     nodes: 192.168.1.0/24
     gateway: 192.168.1.1
     router: 192.168.1.64
-    ha: bgp
+    apiserver_lb: bgp
     routers: 2
     vip: 172.23.0.1
     lb_range: 192.168.1.85-192.168.1.89
@@ -197,7 +197,7 @@ spec:
     nodes: 192.168.1.0/24
     gateway: 192.168.1.1
     router: 192.168.1.64
-    ha: bgp
+    apiserver_lb: bgp
     routers: 2
     vip: 172.23.0.1
     lb_range: 192.168.1.85-192.168.1.89

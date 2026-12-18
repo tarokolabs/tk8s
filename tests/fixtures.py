@@ -37,7 +37,7 @@ def bgp_user() -> model.UserCluster:
     return model.UserCluster(
         metadata=model.Metadata(name="demo"),
         spec=model.UserSpec(
-            network=model.UserNetwork(ha="bgp"),
+            network=model.UserNetwork(apiserver_lb="bgp"),
             nodes=[model.NodeGroup(role="control-plane", count=3), model.NodeGroup(role="worker")],
         ),
     )
@@ -49,7 +49,7 @@ def two_router_user() -> model.UserCluster:
     return model.UserCluster(
         metadata=model.Metadata(name="demo"),
         spec=model.UserSpec(
-            network=model.UserNetwork(ha="bgp", routers=2),
+            network=model.UserNetwork(apiserver_lb="bgp", routers=2),
             nodes=[model.NodeGroup(role="control-plane", count=3), model.NodeGroup(role="worker")],
         ),
     )
@@ -90,7 +90,7 @@ spec:
     nodes: 192.168.1.0/24
     gateway: 192.168.1.1
     router: 192.168.1.64
-    ha: bgp
+    apiserver_lb: bgp
     routers: 2
     vip: 172.23.0.1
     lb_range: 192.168.1.85-192.168.1.89
@@ -173,7 +173,7 @@ spec:
     nodes: 172.24.0.0/24
     gateway: 172.24.0.254
     router: 172.24.0.253
-    ha: proxy
+    apiserver_lb: proxy
     routers: 1
     lb_range: 192.168.1.71-192.168.1.75
     pods: 10.244.0.0/21
@@ -270,7 +270,9 @@ def multi_user() -> model.UserCluster:
                 model.UserHost(name="b", ssh="tux@192.168.1.231"),
                 model.UserHost(name="c", ssh="192.168.1.232"),
             ],
-            network=model.UserNetwork(ha="bgp", routers=2, range="192.168.1.64-70,192.168.1.80-89"),
+            network=model.UserNetwork(
+                apiserver_lb="bgp", routers=2, range="192.168.1.64-70,192.168.1.80-89"
+            ),
             nodes=[
                 model.NodeGroup(role="control-plane", count=3),
                 model.NodeGroup(role="worker", count=2),

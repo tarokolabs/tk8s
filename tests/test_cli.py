@@ -1,10 +1,13 @@
+import argparse
 import os
+import re
 import stat
 from pathlib import Path
 
 import pytest
 
-from tk8s.cli import main
+from tk8s.args import add_create_flags
+from tk8s.cli import NOUNS, main
 
 
 @pytest.fixture(autouse=True)
@@ -76,17 +79,17 @@ def test_flags(capsys: pytest.CaptureFixture[str]) -> None:
     assert rc == 0 and "name: demo-control-plane-3" in out and "name: demo-worker-4" in out
     assert 'kubernetes: "1.36.6"' in out and "router: 172.22." in out
     rc, out = run(
-        capsys, "create", "cluster", "demo", "--control-planes", "3", "--defer-join", "--dry-run"
+        capsys, "create", "cluster", "demo", "--control-planes", "3", "--no-join", "--dry-run"
     )
     assert out.count("join: false") == 2
     rc, out = run(capsys, "create", "cluster", "demo", "--gvisor", "--dry-run")
     assert "gvisor: true" in out and "datapath: veth" in out
     rc, out = run(capsys, "create", "cluster", "demo", "--memory", "4096M", "--dry-run")
     assert rc == 0 and "memory: 4096m" in out
-    rc, out = run(capsys, "create", "cluster", "demo", "--ha", "bgp", "--dry-run")
-    assert rc == 0 and "ha: bgp" in out and "vip: 172.23." in out
+    rc, out = run(capsys, "create", "cluster", "demo", "--apiserver-lb", "bgp", "--dry-run")
+    assert rc == 0 and "apiserver_lb: bgp" in out and "vip: 172.23." in out
     rc, out = run(capsys, "create", "cluster", "demo", "--dry-run")
-    assert "ha: proxy" in out and "vip:" not in out
+    assert "apiserver_lb: proxy" in out and "vip:" not in out
 
 
 def test_workers_zero_builds_a_control_plane_only_cluster(
@@ -103,8 +106,8 @@ def test_workers_zero_builds_a_control_plane_only_cluster(
     ("argv", "message"),
     [
         (
-            ["create", "cluster", "demo", "--defer-join", "--dry-run"],
-            "--defer-join needs --control-planes 3 or more",
+            ["create", "cluster", "demo", "--no-join", "--dry-run"],
+            "--no-join needs --control-planes 3 or more",
         ),
         (
             ["create", "cluster", "demo", "--gvisor", "--datapath", "netkit", "--dry-run"],
@@ -129,12 +132,19 @@ def test_workers_zero_builds_a_control_plane_only_cluster(
         ),
         (["create", "cluster", "demo", "--control-planes", "7", "--dry-run"], "at most 5"),
         (
-            ["create", "cluster", "-f", "x.yaml", "--ha", "bgp", "--dry-run"],
-            "-f cannot be combined with --control-planes/--workers/--cpu/--memory/--ha/--routers",
+            ["create", "cluster", "-f", "x.yaml", "--apiserver-lb", "bgp", "--dry-run"],
+            "-f cannot be combined with --control-planes/--workers/--cpu/--memory/--apiserver-lb",
         ),
         (
-            ["create", "cluster", "-f", "x.yaml", "--ha=bgp", "--dry-run"],
-            "-f cannot be combined with --control-planes/--workers/--cpu/--memory/--ha/--routers",
+            ["create", "cluster", "-f", "x.yaml", "--apiserver-lb=bgp", "--dry-run"],
+            "-f cannot be combined with --control-planes/--workers/--cpu/--memory/--apiserver-lb",
+        ),
+        *(
+            (
+                ["create", "cluster", "-f", "x.yaml", *flag, "--dry-run"],
+                "-f cannot be combined with",
+            )
+            for flag in (["--network-driver", "bridge"], ["--datapath", "veth"], ["--no-join"])
         ),
         (
             ["create", "cluster", "demo", "--k8s", "1.36", "--dry-run"],
@@ -743,21 +753,21 @@ def test_ctrl_c_is_one_line_and_130(
     assert capsys.readouterr().err == "tkctl: interrupted\n"
 
 
-# ---- --routers and --mode
+# ---- --routers and --preset
 
 
-def test_mode_ha_expands_and_prints_the_flags(capsys: pytest.CaptureFixture[str]) -> None:
-    rc, out = run(capsys, "create", "cluster", "demo", "--mode", "ha", "--dry-run")
+def test_preset_ha_expands_and_prints_the_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    rc, out = run(capsys, "create", "cluster", "demo", "--preset", "ha", "--dry-run")
     assert rc == 0
-    assert "  mode ha: --control-planes 3 --workers 3 --ha bgp --routers 2\n" in out
+    assert "  preset ha: --control-planes 3 --workers 3 --apiserver-lb bgp --routers 2\n" in out
     assert "  cluster demo: 3 control planes + 3 workers," in out
-    assert "    ha: bgp\n    routers: 2\n" in out
+    assert "    apiserver_lb: bgp\n    routers: 2\n" in out
 
 
-def test_mode_lab_is_todays_default(capsys: pytest.CaptureFixture[str]) -> None:
+def test_preset_lab_is_todays_default(capsys: pytest.CaptureFixture[str]) -> None:
     _, plain = run(capsys, "create", "cluster", "--dry-run")
-    _, lab = run(capsys, "create", "cluster", "--mode", "lab", "--dry-run")
-    line = "  mode lab: --control-planes 1 --workers 2 --ha proxy --routers 1\n"
+    _, lab = run(capsys, "create", "cluster", "--preset", "lab", "--dry-run")
+    line = "  preset lab: --control-planes 1 --workers 2 --apiserver-lb proxy --routers 1\n"
     assert line in lab and lab.replace(line, "") == plain
 
 
@@ -766,34 +776,34 @@ def test_mode_lab_is_todays_default(capsys: pytest.CaptureFixture[str]) -> None:
     [
         (["--workers", "1"], "--workers"),
         (["--control-planes", "3"], "--control-planes"),
-        (["--ha=bgp"], "--ha"),
+        (["--apiserver-lb=bgp"], "--apiserver-lb"),
         (["--routers", "2"], "--routers"),
-        (["--defer-join"], "--defer-join"),
+        (["--no-join"], "--no-join"),
         (["-f", "x.yaml"], "-f"),
     ],
 )
-def test_mode_refuses_a_topology_flag_even_with_the_same_value(
+def test_preset_refuses_a_topology_flag_even_with_the_same_value(
     capsys: pytest.CaptureFixture[str], extra: list[str], flag: str
 ) -> None:
-    rc, out = run(capsys, "create", "cluster", "demo", "--mode", "ha", *extra, "--dry-run")
+    rc, out = run(capsys, "create", "cluster", "demo", "--preset", "ha", *extra, "--dry-run")
     assert rc == 1
-    assert f"--mode ha cannot be combined with {flag}; use the expanded flags instead" in out
+    assert f"--preset ha cannot be combined with {flag}; use the expanded flags instead" in out
 
 
 def test_routers_flag_reaches_cluster_yaml(capsys: pytest.CaptureFixture[str]) -> None:
     rc, out = run(capsys, "create", "cluster", "demo", "--routers", "2", "--dry-run")
-    assert rc == 0 and "    ha: proxy\n    routers: 2\n" in out
+    assert rc == 0 and "    apiserver_lb: proxy\n    routers: 2\n" in out
 
 
-def test_mode_cannot_be_bypassed_by_an_abbreviated_or_glued_flag(
+def test_preset_cannot_be_bypassed_by_an_abbreviated_or_glued_flag(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """argparse would accept --work for --workers and -fx.yaml for -f x.yaml; neither may slip
     past the no-mixing rule (the first is refused outright, the second is seen as -f)."""
-    rc, out = run(capsys, "create", "cluster", "demo", "--mode", "ha", "--work", "5", "--dry-run")
+    rc, out = run(capsys, "create", "cluster", "demo", "--preset", "ha", "--work", "5", "--dry-run")
     assert rc == 2 and "unrecognized arguments: --work 5" in out
-    rc, out = run(capsys, "create", "cluster", "demo", "--mode", "ha", "-fx.yaml", "--dry-run")
-    assert rc == 1 and "--mode ha cannot be combined with -f" in out
+    rc, out = run(capsys, "create", "cluster", "demo", "--preset", "ha", "-fx.yaml", "--dry-run")
+    assert rc == 1 and "--preset ha cannot be combined with -f" in out
 
 
 # ---- --hosts and --ip-range
@@ -995,12 +1005,12 @@ def test_verbose_adds_the_command_lines_and_quiet_is_gone(
 def test_driver_flag_needs_hosts_and_reaches_the_plan(
     capsys: pytest.CaptureFixture[str], data_dir: Path
 ) -> None:
-    rc, out = run(capsys, "create", "cluster", "demo", "--driver", "bridge", "--dry-run")
-    assert rc == 1 and "--driver needs --hosts" in out
-    rc, out = run(capsys, "create", "cluster", "demo", "--driver", "ipvlan", "--dry-run")
+    rc, out = run(capsys, "create", "cluster", "demo", "--network-driver", "bridge", "--dry-run")
+    assert rc == 1 and "--network-driver needs --hosts" in out
+    rc, out = run(capsys, "create", "cluster", "demo", "--network-driver", "ipvlan", "--dry-run")
     assert rc != 0 and "invalid choice" in out
     rc, out = run(capsys, "--help")
-    assert "--driver macvlan|bridge" in out
+    assert "--network-driver macvlan|bridge" in out
 
 
 def test_cilium_set_flag_lands_in_cluster_yaml_and_overrides_the_file(
@@ -1225,3 +1235,49 @@ def test_an_interrupted_create_says_a_rerun_resumes(
     )
     rc, out = run(capsys, "create", "cluster", "--dry-run")
     assert rc == 130 and out.endswith("tkctl: interrupted\nTrue images\n")
+
+
+# ---- --help after a verb
+
+
+def test_help_after_a_verb_is_that_command_only(capsys: pytest.CaptureFixture[str]) -> None:
+    for argv in (["create", "cluster", "--help"], ["create", "-h"]):
+        rc, out = run(capsys, *argv)
+        assert rc == 0 and "--apiserver-lb proxy|bgp" in out and "--dry-run" in out
+        assert "delete cluster" not in out and "TK_DATA_DIR" not in out
+    rc, out = run(capsys, "add", "node", "demo", "--help")
+    assert rc == 0 and out.startswith("Usage:\n  tkctl add node CLUSTER") and "[--no-join]" in out
+    rc, out = run(capsys, "delete", "node", "--help")
+    assert rc == 0 and "delete node" in out and "delete cluster" not in out
+    rc, out = run(capsys, "delete", "--help")
+    assert rc == 0 and "delete node" in out and "delete cluster" in out
+
+
+def test_help_names_every_create_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    p = argparse.ArgumentParser(add_help=False)
+    add_create_flags(p)
+    _, out = run(capsys, "--help")
+    for action in p._actions:
+        for flag in action.option_strings:
+            assert re.search(rf"(?m)^  (tkctl .*)?{re.escape(flag)}\b", out), flag
+
+
+@pytest.mark.parametrize(("verb", "noun"), [(v, n) for v, ns in NOUNS.items() for n in sorted(ns)])
+def test_nouns_are_taken_in_the_singular_and_the_plural(
+    capsys: pytest.CaptureFixture[str], verb: str, noun: str
+) -> None:
+    other = noun.removesuffix("s") if noun.endswith("s") else f"{noun}s"
+    want = run(capsys, verb, noun, "--help")
+    assert want[0] == 0 and f"tkctl {verb} {noun}" in want[1]
+    assert run(capsys, verb, other, "--help") == want
+
+
+def test_the_other_number_runs_the_command(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run(capsys, "get", "cluster") == run(capsys, "get", "clusters")
+    assert run(capsys, "create", "clusters", "--dry-run") == run(
+        capsys, "create", "cluster", "--dry-run"
+    )
+    rc, out = run(capsys, "delete", "nodes", "demo")
+    assert rc == 1 and "usage: tkctl delete node CLUSTER NODE" in out
+    rc, out = run(capsys, "get", "nodes")  # not a resource of get, in either number
+    assert rc == 1 and "usage: tkctl get clusters" in out

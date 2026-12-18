@@ -18,7 +18,7 @@ Multi-node Kubernetes clusters on one or more Linux hosts, with podman container
 | Privileges | passwordless `sudo`; every sudo command is printed as it runs |
 | Network | internet access the first time, about 3 GB of downloads (router image included); later clusters need no network |
 | Other | `curl`, `git` |
-| Multiple hosts (`--hosts`) | every host meets the above and sits on the same L2 segment; the machine running `tkctl` can ssh to each with a key and `sudo -n`; the ssh user runs a POSIX shell (bash, sh) whose rc files print nothing (tkctl reads command output); some LAN addresses are reserved for the cluster (`--ip-range`, need not be contiguous); `arping` on the hosts makes probing faster, ping is used otherwise. The virtual switch must let the containers' own MACs through (Proxmox, KVM and bare metal all do); where it does not (VMware, Hyper-V, OpenStack by default) use `--driver bridge`, which needs `nft` on the hosts |
+| Multiple hosts (`--hosts`) | every host meets the above and sits on the same L2 segment; the machine running `tkctl` can ssh to each with a key and `sudo -n`; the ssh user runs a POSIX shell (bash, sh) whose rc files print nothing (tkctl reads command output); some LAN addresses are reserved for the cluster (`--ip-range`, need not be contiguous); `arping` on the hosts makes probing faster, ping is used otherwise. The virtual switch must let the containers' own MACs through (Proxmox, KVM and bare metal all do); where it does not (VMware, Hyper-V, OpenStack by default) use `--network-driver bridge`, which needs `nft` on the hosts |
 
 ## Install
 
@@ -48,13 +48,13 @@ The name defaults to `tk8s`; the nodes are `tk8s-control-plane-1`, `tk8s-worker-
 ```bash
 tkctl create cluster demo --workers 3                  # named demo, three workers
 tkctl create cluster ha --control-planes 3              # three control planes, HA
-tkctl create cluster ha --control-planes 3 --defer-join # the extra control planes are built but not joined, for HA exercises
-tkctl create cluster ha --control-planes 3 --ha bgp     # the same three, but the apiserver entry is an anycast VIP over BGP + ECMP
-tkctl create cluster ha --mode ha                        # 3 control planes + 3 workers, bgp, two routers; [plan] prints the expanded flags
+tkctl create cluster ha --control-planes 3 --no-join    # the extra control planes are built but not joined, for HA exercises
+tkctl create cluster ha --control-planes 3 --apiserver-lb bgp # the same three, but the apiserver entry is an anycast VIP over BGP + ECMP
+tkctl create cluster ha --preset ha                      # 3 control planes + 3 workers, bgp, two routers; [plan] prints the expanded flags
 tkctl create cluster demo --routers 2                    # two VyOS routers running VRRP, .253 floats between them; stop one and the cluster carries on
-tkctl create cluster ha --mode ha --hosts a=local,b=tux@192.168.1.231,c=192.168.1.232 --ip-range 192.168.1.64-79,192.168.1.208-223
+tkctl create cluster ha --preset ha --hosts a=local,b=tux@192.168.1.231,c=192.168.1.232 --ip-range 192.168.1.64-79,192.168.1.208-223
                                                          # nodes and routers spread over three hosts (macvlan, the nodes take LAN addresses); the cluster carries on if any one host dies
-tkctl create cluster vm --hosts a=local,b=esx-b,c=esx-c --ip-range 192.168.1.70-75 --driver bridge --control-planes 3 --workers 2
+tkctl create cluster vm --hosts a=local,b=esx-b,c=esx-c --ip-range 192.168.1.70-75 --network-driver bridge --control-planes 3 --workers 2
                                                          # as above, but the switch rejects extra MACs (VMware): the nodes sit behind each host's bridge, the hosts route between them
 tkctl create cluster sandbox --gvisor                   # adds a gvisor RuntimeClass
 tkctl create cluster old --k8s 1.36.8                   # the previous minor
@@ -136,7 +136,7 @@ tkctl join node demo demo-worker-4                       # run kubeadm join on i
 tkctl delete node demo demo-worker-3                     # drain, stop, remove the container and volumes, drop it from cluster.yaml
 ```
 
-A new node takes the highest existing number of its role plus one. Control planes built with `--defer-join` are joined with `join node` too.
+A new node takes the highest existing number of its role plus one. Control planes built with `--no-join` are joined with `join node` too.
 
 ### Images
 
@@ -159,7 +159,7 @@ sudo route -n add 172.22.0.0/24 <host IP>          # macOS
 route add 172.22.0.0 mask 255.255.255.0 <host IP>  # Windows
 ```
 
-In a multi-host cluster the nodes and LoadBalancer IPs are on the LAN already, so any machine on it connects without a route; ClusterIPs are reachable only from the machine running tkctl (its routes unit points the routes into the cluster through the `tk8s-<name>` shim interface). In a `--driver bridge` cluster only the LoadBalancer IPs are on the LAN (the hosts answer ARP for them); node addresses and ClusterIPs are reachable from the hosts only.
+In a multi-host cluster the nodes and LoadBalancer IPs are on the LAN already, so any machine on it connects without a route; ClusterIPs are reachable only from the machine running tkctl (its routes unit points the routes into the cluster through the `tk8s-<name>` shim interface). In a `--network-driver bridge` cluster only the LoadBalancer IPs are on the LAN (the hosts answer ARP for them); node addresses and ClusterIPs are reachable from the hosts only.
 
 ### Ingress and Hubble UI
 
@@ -221,20 +221,20 @@ Rules:
 - `--ip-range` is the pool of LAN addresses reserved for this cluster: one or more `A-B` ranges separated by commas, where the end of each range may give only its last octet (`192.168.1.64-70,192.168.1.80-89`). The pool is cut in a fixed order: the first address is the router's floating address (the nodes' gateway), then with `--routers 2` one for each router, then a shim address if the operator host also runs nodes, then one per node, and the last 6 of the pool: the sixth from the end is kept for Cluster Mesh (the clustermesh-apiserver address), the last 5 are the LoadBalancer pool, and whatever is left in between is for `add node`. Preflight ARP-probes the whole pool and refuses if anything answers; the pool must lie in the hosts' subnet (subnet, gateway and each host's interface come from its default route).
 - Placement: control planes round-robin from the first host, workers continue the round, routers round-robin from the first host; in `-f` each node group can pin `host:` (omitted or `auto` means round-robin), routers use `network.router_hosts`. With three control planes on two hosts one host always holds the majority and the apiserver stops when it dies; `plan` and preflight warn (without refusing).
 - The node network is a Quadlet macvlan network (the default): nodes and routers take LAN addresses with fixed MACs; the router is still the nodes' default gateway (it plays the ToR) and forwards to the LAN gateway. macvlan keeps a host from reaching its own containers, so when the operator host also runs nodes it gets an extra `tk8s-<name>` shim interface; other hosts need none.
-- `--driver bridge` (`spec.network.driver` in `-f`) is for virtual switches that reject frames from MACs that are not the NIC's own, see the next section; it cannot be changed after creation.
-- With `--ha bgp` across hosts the traffic is asymmetric (requests go through the router, replies come straight from the control plane), so nothing on the path between the hosts may track connection state: a hypervisor firewall (with Proxmox's firewall on, set `nf_conntrack_allow_invalid: 1` on every Proxmox node) or a stateful switch drops everything after the reply as invalid. The symptom is that ping and the handshake work and the first data packet hangs. `--ha proxy` terminates connections in haproxy, the traffic is symmetric, and there is no such requirement.
+- `--network-driver bridge` (`spec.network.driver` in `-f`) is for virtual switches that reject frames from MACs that are not the NIC's own, see the next section; it cannot be changed after creation.
+- With `--apiserver-lb bgp` across hosts the traffic is asymmetric (requests go through the router, replies come straight from the control plane), so nothing on the path between the hosts may track connection state: a hypervisor firewall (with Proxmox's firewall on, set `nf_conntrack_allow_invalid: 1` on every Proxmox node) or a stateful switch drops everything after the reply as invalid. The symptom is that ping and the handshake work and the first data packet hangs. `--apiserver-lb proxy` terminates connections in haproxy, the traffic is symmetric, and there is no such requirement.
 - Every host keeps a copy of `cluster.yaml` (`status.operator` records the operator host); on a host that is not the operator, `get clusters` lists the cluster marked `managed from <operator>` and the other verbs refuse.
 - `tkctl stop`/`start`, `delete cluster`, `add node` (`--host` picks the host), `delete node` and `verify` (with an extra `[hosts]` section) all work across hosts; a `delete cluster` without a `cluster.yaml` cleans the operator host only.
 - Not supported: `--gvisor`, an explicit `spec.network.nodes`/`router`, adding or removing hosts after creation, an operator host on another L2; `tkctl pull images` works on one host at a time (the images phase of create does every host).
 
-### Multiple hosts: `--driver bridge`
+### Multiple hosts: `--network-driver bridge`
 
-VMware port groups reject MAC address changes and forged transmits by default, and so do Hyper-V without MAC spoofing and OpenStack with port security on: a macvlan container's own MAC never leaves the VM's NIC, and the people using these platforms usually cannot change that setting. `--driver bridge` puts only the hosts' MACs on the LAN:
+VMware port groups reject MAC address changes and forged transmits by default, and so do Hyper-V without MAC spoofing and OpenStack with port security on: a macvlan container's own MAC never leaves the VM's NIC, and the people using these platforms usually cannot change that setting. `--network-driver bridge` puts only the hosts' MACs on the LAN:
 
 | Platform | Use |
 |---|---|
 | Proxmox, KVM/libvirt, bare metal, a vSwitch that lets MACs through | `macvlan` (default) |
-| VMware (MAC address changes/forged transmits off), Hyper-V (MAC spoofing off), OpenStack (port security) | `--driver bridge` |
+| VMware (MAC address changes/forged transmits off), Hyper-V (MAC spoofing off), OpenStack (port security) | `--network-driver bridge` |
 | Public cloud (even IPs the switch did not assign are blocked) | neither works, preflight says so; use one single-host cluster per machine instead |
 
 - The nodes stay behind each host's own podman bridge, one subnet per host: host k (the k-th in `--hosts`) gets `172.(23+k).N.0/24` (host 1 is `172.24.N.0/24`, up to 8 hosts), the bridge at `.254` is the nodes' default gateway, the router is `.253`, the nodes start at `.1`. The hosts route to each other with static routes and node traffic is not NATed (tkctl installs its own nftables table `tk8s-<name>` on every host, which binds an address-preserving NAT for cluster destinations ahead of netavark's masquerade; nodes still leave for the internet from the host's address). Here the host is the ToR: the gateway role the router plays on a single host and with macvlan falls to the host in bridge mode.
@@ -242,7 +242,7 @@ VMware port groups reject MAC address changes and forged transmits by default, a
 - One router per host (`<name>-router-k`, haproxy) serves as the apiserver entry for that host's nodes, so a dead host affects only its own nodes. The operator's kubeconfig points at the router on the operator's host (host 1's when the operator runs no nodes); the `Router:` section of `describe` lists every host's address and the apiserver certificate covers them all.
 - Two route units per host: `<name>-underlay.service` runs before the containers (routes to the other hosts' subnets, proxy ARP, the nftables table: a NAT binding is decided by a connection's first packet, so the table must be there first), `<name>-routes.service` runs after the nodes (each node's pod /24, the pod and service ranges, the LoadBalancer addresses via the local nodes). A host without nodes (placement left it empty, or `delete node` emptied it) still has its subnet, router and routes but does not answer ARP; LB traffic falls to the first host with nodes.
 - Preflight also checks that every host has `nft` (package `nftables`), that no existing route covers a host subnet (Docker's default address pools are in 172.17–31 too), warns when `rp_filter` is 1 and when the forward chain has policy drop (firewalld, Docker), naming the ranges to allow; host 1 answers ARP for the first pool address and host 2 pings it, refusing where the LAN does not carry unassigned addresses (public cloud). On hosts running systemd-networkd, tkctl writes its own `/etc/systemd/networkd.conf.d/90-tk8s.conf` (`ManageForeignRoutes=no`) and restarts networkd the first time it writes it: by default networkd removes routes it did not create whenever an interface is reconfigured (`networkctl reload`, `netplan apply`), and bridge mode's host routes sit on the LAN interface (the lab saw them wiped once, and the cluster's etcd lost its majority at once).
-- Not supported: `--ha bgp` (anycast VIP packets would loop between a router and the host that forwards for it), `--routers 2` (every host already has one), more than 8 hosts; Cluster Mesh connects only clusters that are also bridge and on the same set of hosts.
+- Not supported: `--apiserver-lb bgp` (anycast VIP packets would loop between a router and the host that forwards for it), `--routers 2` (every host already has one), more than 8 hosts; Cluster Mesh connects only clusters that are also bridge and on the same set of hosts.
 
 ### Federation (Cluster Mesh)
 
@@ -311,7 +311,7 @@ spec:
   network:                   # omit for automatic allocation
     nodes: 172.22.16.0/24
     router: 172.22.16.253    # the router's address, default .253
-    ha: proxy                # proxy only for now
+    apiserver_lb: proxy      # or bgp
     mtu: 9000                # the nodes' and the router's MTU, default: the host's default-route NIC's
 ```
 
@@ -327,10 +327,10 @@ spec:
       ssh: 192.168.1.232
   network:
     range: 192.168.1.64-70,192.168.1.80-89   # several ranges allowed; exactly 6 addresses with driver: bridge
-    ha: bgp
+    apiserver_lb: bgp
     routers: 2
     router_hosts: [pve-a, pve-b]   # omitted: round-robin
-    # driver: bridge               # default macvlan; bridge cannot go with ha: bgp or routers: 2
+    # driver: bridge               # default macvlan; bridge cannot go with apiserver_lb: bgp or routers: 2
   nodes:
     - role: control-plane
       count: 3                 # no host: round-robin over pve-a, pve-b, pve-c
@@ -351,8 +351,8 @@ kubectl style, verb first; `-v`/`--verbose` goes anywhere (prints every `$` comm
 
 ```
 tkctl create cluster [name] [--control-planes N] [--workers N] [--cpu N] [--memory SIZE]
-                     [--k8s version] [--datapath auto|netkit|veth] [--gvisor] [--ha proxy|bgp] [--defer-join]
-                     [--routers 1|2] [--hosts list] [--ip-range A-B] [--driver macvlan|bridge] [--mode lab|ha] [-f cluster.yaml]
+                     [--k8s version] [--datapath auto|netkit|veth] [--gvisor] [--apiserver-lb proxy|bgp] [--no-join]
+                     [--routers 1|2] [--hosts list] [--ip-range A-B] [--network-driver macvlan|bridge] [--preset lab|ha] [-f cluster.yaml]
                      [--allow-overlap] [--dry-run] [--phase P] [--skip-phases P,...] [--list-phases]
 tkctl delete cluster <name> [--yes] [--phase P] [--list-phases]
 tkctl get clusters
@@ -375,11 +375,12 @@ tkctl version
 A few rules:
 
 - Names match `^[a-z][a-z0-9-]{0,15}$` and are used for node names and the cluster's DNS domain (`<name>.k8s`).
-- `--control-planes` must be odd, at most 5; whatever the count, the apiserver entry is `api.<name>.k8s:6443`, served by the VyOS router at `.253`. With `--ha bgp` the entry is not the router itself but the VIP `172.23.N.1`: FRR on each control plane announces it only while its own apiserver is ready, the router does ECMP over the announcing control planes, and when an entire control plane goes away, BFD converges in about 1 s; the `Router:` section of `describe` lists the peers and the number of next hops.
+- `--control-planes` must be odd, at most 5; whatever the count, the apiserver entry is `api.<name>.k8s:6443`, served by the VyOS router at `.253`. With `--apiserver-lb bgp` the entry is not the router itself but the VIP `172.23.N.1`: FRR on each control plane announces it only while its own apiserver is ready, the router does ECMP over the announcing control planes, and when an entire control plane goes away, BFD converges in about 1 s; the `Router:` section of `describe` lists the peers and the number of next hops.
 - `--routers 2`: two routers `<name>-router-1` (.251) and `-2` (.252) run VRRP; the nodes' gateway and the apiserver entry stay at `.253`, floating between them (failover about 3 s). Stop one with `sudo systemctl stop <name>-router-1.service` (a router stopped with `podman stop` is restarted by systemd within seconds); while one is stopped, `add node`/`delete node` reload only the running one, and the stopped one picks up the new configuration when it returns. The `Router:` section of `describe` lists both with their VRRP state, and `[router]` in `verify` adds a check that exactly one is MASTER and one BACKUP.
-- `--hosts` and `--ip-range` go together and spread the cluster over several hosts (see "Multiple hosts"); in `-f` they are `spec.hosts` and `spec.network.range`; `--driver macvlan|bridge` (`spec.network.driver`) means something only with multiple hosts.
+- `--hosts` and `--ip-range` go together and spread the cluster over several hosts (see "Multiple hosts"); in `-f` they are `spec.hosts` and `spec.network.range`; `--network-driver macvlan|bridge` (`spec.network.driver`) means something only with multiple hosts.
 - `connect cluster` joins two or more clusters into a Cilium Cluster Mesh and `disconnect cluster` separates a pair (see "Federation"); both sides must have the same shape (both single-host, or both multi-host with the same driver, and the same hosts for bridge) and Cilium versions at most one minor apart; clusters built before this version have to be rebuilt to connect.
-- `--mode lab|ha` is a topology shorthand and `[plan]` prints the expanded flags; it cannot be combined with `--control-planes`, `--workers`, `--ha`, `--routers`, `--defer-join` or `-f`. `ha` = `--control-planes 3 --workers 3 --ha bgp --routers 2`, `lab` = the defaults `--control-planes 1 --workers 2 --ha proxy --routers 1`.
+- Nouns work in the singular and the plural: `get cluster` is `get clusters`, `delete nodes` is `delete node`.
+- `--preset lab|ha` is a topology shorthand and `[plan]` prints the expanded flags; it cannot be combined with `--control-planes`, `--workers`, `--apiserver-lb`, `--routers`, `--no-join` or `-f`. `ha` = `--control-planes 3 --workers 3 --apiserver-lb bgp --routers 2`, `lab` = the defaults `--control-planes 1 --workers 2 --apiserver-lb proxy --routers 1`.
 - `--gvisor` needs the veth datapath and selects it; an explicit `--datapath netkit` together with `--gvisor` is refused.
 - `--memory` accepts `4G` and `4096M`, not `4Gi`.
 - A node's capacity is its `cpu`/`memory`; allocatable subtracts kubeReserved (cpu 500m, memory 512Mi) and evictionHard (memory 500Mi): a 2-core 4G node has 1500m/3084Mi, the same as a VM of that size running kubeadm. Memory is at least 2G, and no node may exceed the host's cores or memory (preflight refuses). The `node sizes` check of `verify` confirms these numbers. Clusters built before this version still report the whole host, `verify` prints SKIP for them; rebuild to change that.
@@ -398,7 +399,7 @@ A few rules:
 /opt/taroko/clusters/<name>/nodes/<node>/  # the meminfo, NUMA node and kubelet reservation settings mounted into the node
 /etc/containers/systemd/<name>/  # Quadlet units of the nodes and the router; systemctl status <name>.target
 /etc/systemd/system/<name>-routes.service  # routes from the host to the pod/service ranges; with multiple hosts only the operator host has it, and it also builds the tk8s-<name> macvlan shim
-/etc/systemd/system/<name>-underlay.service  # --driver bridge: on every host, runs before the containers: inter-host routes, proxy ARP for the LoadBalancer addresses, the nftables table
+/etc/systemd/system/<name>-underlay.service  # --network-driver bridge: on every host, runs before the containers: inter-host routes, proxy ARP for the LoadBalancer addresses, the nftables table
 ```
 
 With multiple hosts every host has this tree but holds only the files of its own nodes and router; the authoritative `cluster.yaml` is on the operator host, the other hosts keep copies, and the kubeconfig exists only on the operator host.

@@ -127,7 +127,7 @@ jobs:
         env:
           DATAPATH: ${{ inputs.datapath || 'auto' }}
           TK_OFFLINE: "1"
-        run: time tkctl create cluster ci --workers 1 --k8s "${{ matrix.k8s }}" --datapath "$DATAPATH" --ha "${{ matrix.ha }}" --routers "${{ matrix.routers || 1 }}"
+        run: time tkctl create cluster ci --workers 1 --k8s "${{ matrix.k8s }}" --datapath "$DATAPATH" --apiserver-lb "${{ matrix.ha }}" --routers "${{ matrix.routers || 1 }}"
       - name: Verify
         run: tkctl verify cluster ci
       - name: Mesh with a second cluster on the previous Kubernetes
@@ -139,7 +139,7 @@ jobs:
           prev=$(sed -nE 's/^  previous: *"([^"]+)"/\1/p' versions.yaml)
           # The runner's Docker sets FORWARD to DROP: traffic between the two clusters' bridges needs a way through.
           sudo iptables -I DOCKER-USER -j ACCEPT
-          time tkctl create cluster ci2 --workers 1 --memory 2G --k8s "$prev" --ha proxy
+          time tkctl create cluster ci2 --workers 1 --memory 2G --k8s "$prev" --apiserver-lb proxy
           tkctl connect cluster ci ci2 | tee /tmp/connect.txt
           grep -q "clusters ci, ci2 connected" /tmp/connect.txt
           tkctl get clusters | tee /tmp/get.txt

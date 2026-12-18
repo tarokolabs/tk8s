@@ -411,7 +411,8 @@ def test_describe_single_control_plane_bgp_cluster_notes_no_ecmp(
     user = model.UserCluster(
         metadata=model.Metadata(name="demo"),
         spec=model.UserSpec(
-            network=model.UserNetwork(ha="bgp"), nodes=[model.NodeGroup(role="control-plane")]
+            network=model.UserNetwork(apiserver_lb="bgp"),
+            nodes=[model.NodeGroup(role="control-plane")],
         ),
     )
     ctx = Context(host=host, paths=paths, versions=vers, options=Options(), say=host.lines.append)

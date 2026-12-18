@@ -15,7 +15,7 @@ spec:
     nodes: 172.22.0.0/24
     gateway: 172.22.0.254
     router: 172.22.0.253
-    ha: proxy
+    apiserver_lb: proxy
     routers: 1
     lb_range: 172.22.0.201-172.22.0.219
     pods: 10.244.0.0/21

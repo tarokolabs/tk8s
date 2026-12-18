@@ -15,7 +15,7 @@ spec:
     nodes: 172.22.0.0/24
     gateway: 172.22.0.254
     router: 172.22.0.253
-    ha: bgp
+    apiserver_lb: bgp
     routers: 1
     vip: 172.23.0.1
     lb_range: 172.22.0.201-172.22.0.219

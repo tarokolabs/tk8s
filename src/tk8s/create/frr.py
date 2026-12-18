@@ -108,7 +108,7 @@ def _targets(ctx: Context, *, only_this_node: bool) -> list[model.Node]:
     """bgp mode's control planes; with only_this_node, just the one a node verb works on (an
     empty list for a worker, for proxy mode, for no node), so a stopped sibling is never touched."""
     c = ctx.require_cluster()
-    if c.spec.network.ha != "bgp":
+    if c.spec.network.apiserver_lb != "bgp":
         return []
     if not only_this_node:
         return c.control_planes

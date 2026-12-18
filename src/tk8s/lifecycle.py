@@ -188,7 +188,7 @@ def describe(ctx: Context, c: model.Cluster, output: str | None) -> None:
             f"  apiserver:  https://{c.endpoint_ip}:6443 (VyOS haproxy in {entry.name}; each "
             f"host's nodes go through their own router, this host through {entry.name})"
         )
-    elif net.ha == "proxy":
+    elif net.apiserver_lb == "proxy":
         ctx.say(
             f"  apiserver:  https://{net.router}:6443 (VyOS haproxy in {routers}; every "
             "node and this host go through it)"

@@ -143,7 +143,7 @@ def render(
             router_ip=net.router,
         )
     blocks: dict[str, object]
-    if net.ha == "proxy":
+    if net.apiserver_lb == "proxy":
         boot, blocks = "router/tkctl-proxy.boot", {"servers": router_config.servers(c)}
     else:
         # the reject route at distance 254 loses to any BGP-learned VIP (distance 20); with no

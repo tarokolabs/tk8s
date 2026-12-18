@@ -87,7 +87,7 @@ def nexthops(ctx: Context, r: model.Router, c: model.Cluster) -> int:
 def routes_to(ctx: Context, r: model.Router, c: model.Cluster, n: model.Node) -> bool:
     """Whether this router still sends apiserver connections to this control plane: an UP
     backend in proxy mode, an active next hop of the VIP route in bgp mode."""
-    if c.spec.network.ha == "proxy":
+    if c.spec.network.apiserver_lb == "proxy":
         return any(name == n.name and s.startswith("UP") for name, s in backends(ctx, r))
     return str(n.ip) in _nexthop_ips(ctx, r, c)
 
@@ -101,21 +101,25 @@ def bfd_down(ctx: Context, r: model.Router, c: model.Cluster) -> list[str]:
 
 def members(ctx: Context, r: model.Router, c: model.Cluster) -> list[tuple[str, str]]:
     """What this router knows per control plane in this mode: backends or BGP peers."""
-    return backends(ctx, r) if c.spec.network.ha == "proxy" else peers(ctx, r, c)
+    return backends(ctx, r) if c.spec.network.apiserver_lb == "proxy" else peers(ctx, r, c)
 
 
 def kind(c: model.Cluster) -> str:
-    return "backend" if c.spec.network.ha == "proxy" else "peer"
+    return "backend" if c.spec.network.apiserver_lb == "proxy" else "peer"
 
 
 def show(c: model.Cluster) -> str:
     """The op-mode command a person runs to see the same list."""
-    return f"{OP} show haproxy" if c.spec.network.ha == "proxy" else "vtysh -c 'show bgp summary'"
+    return (
+        f"{OP} show haproxy"
+        if c.spec.network.apiserver_lb == "proxy"
+        else "vtysh -c 'show bgp summary'"
+    )
 
 
 def show_path(c: model.Cluster) -> str:
     """The op-mode command that shows where apiserver connections go right now."""
-    if c.spec.network.ha == "proxy":
+    if c.spec.network.apiserver_lb == "proxy":
         return f"{OP} show haproxy"
     return f"vtysh -c 'show ip route {c.spec.network.vip}'"
 

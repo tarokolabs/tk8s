@@ -9,8 +9,9 @@ from pathlib import Path
 from . import delete, hosts, images, lifecycle, model, verify, versions
 from .apiretry import Backoff
 from .args import (
+    FILE_FLAGS,
     UsageError,
-    apply_mode,
+    apply_preset,
     normalize_memory,
     user_cluster_from_file,
     user_cluster_from_flags,
@@ -52,20 +53,10 @@ def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
         validate_k8s(a.k8s)
     if a.gvisor and a.datapath is None:
         a.datapath = "veth"
-    flags = (
-        "--control-planes",
-        "--workers",
-        "--cpu",
-        "--memory",
-        "--ha",
-        "--routers",
-        "--hosts",
-        "--ip-range",
-    )
-    topo = any(a == f or a.startswith(f + "=") for a in raw for f in flags)  # --ha bgp, --ha=bgp
-    mode = apply_mode(a, raw)
+    topo = any(x.partition("=")[0] in FILE_FLAGS for x in raw)  # --workers 3, --workers=3
+    preset = apply_preset(a, raw)
     user = user_cluster_from_file(a, topo) if a.file else user_cluster_from_flags(a)
-    ctx = make_context(dry_run=a.dry_run, verbose=a.verbose, mode=mode, api_retry=True)
+    ctx = make_context(dry_run=a.dry_run, verbose=a.verbose, preset=preset, api_retry=True)
     name = user.metadata.name
     existing = load_existing(ctx.paths, name)
     if existing is not None and existing.status is None:
@@ -382,13 +373,13 @@ def make_context(
     verbose: bool = False,
     assume_yes: bool = False,
     refresh: bool = False,
-    mode: str | None = None,
+    preset: str | None = None,
     api_retry: bool = False,
 ) -> Context:
     paths = Paths.from_env(HOME)
     opts = Options(
         dry_run=dry_run,
-        mode=mode,
+        preset=preset,
         offline=os.environ.get("TK_OFFLINE") == "1",
         assume_yes=assume_yes or os.environ.get("TK_ASSUME_YES") == "1",
         refresh=refresh,

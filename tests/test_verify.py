@@ -339,7 +339,7 @@ def test_router_check_in_bgp_mode_fails_on_a_missing_next_hop_or_bfd(
 def test_router_check_in_bgp_mode_counts_established_only_among_joined_control_planes(
     bgp_ctx: Context, host: FakeHost
 ) -> None:
-    """A --defer-join control plane runs FRR (session up, BFD up) but has no apiserver and no
+    """A --no-join control plane runs FRR (session up, BFD up) but has no apiserver and no
     VIP: it must not be counted against the joined ones."""
     c = bgp_ctx.require_cluster()
     nodes = [
