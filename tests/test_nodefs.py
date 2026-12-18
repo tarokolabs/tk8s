@@ -1,5 +1,5 @@
-"""The files a sized node mounts over /proc/meminfo, /sys/devices/system/node and the kubelet
-drop-in directory, rendered from its cpu and memory alone."""
+"""The files a sized node mounts over /proc/meminfo, the cpu and node directories of
+sysfs, and the systemd and kubelet drop-ins, rendered from its cpu and memory alone."""
 
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -22,18 +22,19 @@ def test_memory_bytes_follows_podman_binary_units() -> None:
     assert nodefs.memory_bytes("6G") == 6 * 2**30
 
 
-def test_files_are_the_meminfo_the_drop_in_and_the_fake_numa_node() -> None:
+def test_files_are_the_meminfo_the_drop_ins_and_the_fake_sysfs() -> None:
     f = nodefs.files(D, node(2, "4g"))
     assert [str(p.relative_to(D)) for p in f] == [
         "meminfo",
         "kubelet-reserved.conf",
         "kubelet-config-dir.conf",
-        "sys-node/node0/cpulist",
-        "sys-node/node0/cpumap",
-        "sys-node/node0/distance",
-        "sys-node/node0/meminfo",
-        "sys-node/node0/hugepages/hugepages-2048kB/nr_hugepages",
-        "sys-node/node0/hugepages/hugepages-1048576kB/nr_hugepages",
+        "kubepods-cpus.conf",
+        "sys-node/possible",
+        "sys-cpu-2/online",
+        "sys-cpu-2/possible",
+        "sys-cpu-2/present",
+        "sys-cpu-2/cpu0/online",
+        "sys-cpu-2/cpu1/online",
     ]
     assert f[D / "meminfo"] == "MemTotal: 4194304 kB\nSwapTotal: 0 kB\n"
     assert f[D / "kubelet-reserved.conf"] == (
@@ -46,43 +47,38 @@ def test_files_are_the_meminfo_the_drop_in_and_the_fake_numa_node() -> None:
         'Environment="KUBELET_CONFIG_ARGS=--config=/var/lib/kubelet/config.yaml '
         '--config-dir=/etc/kubernetes/kubelet.conf.d"\n'
     )
-    assert f[D / "sys-node/node0/cpulist"] == "0-1\n"
-    assert f[D / "sys-node/node0/cpumap"] == "3\n"
-    assert f[D / "sys-node/node0/distance"] == "10\n"
-    assert f[D / "sys-node/node0/meminfo"] == (
-        "Node 0 MemTotal: 4194304 kB\nNode 0 MemFree: 4194304 kB\nNode 0 MemUsed: 0 kB\n"
-    )
-    assert f[D / "sys-node/node0/hugepages/hugepages-2048kB/nr_hugepages"] == "0\n"
+    assert f[D / "kubepods-cpus.conf"].endswith("\n[Slice]\nAllowedCPUs=0-8191\n")
+    assert f[D / "sys-cpu-2/online"] == "0-1\n"
 
 
 def test_m_sized_memory_renders_the_same_kb() -> None:
     assert nodefs.files(D, node(2, "4096m"))[D / "meminfo"].startswith("MemTotal: 4194304 kB\n")
 
 
-def test_one_cpu_and_more_than_32_cpus_render_kernel_style_lists_and_masks() -> None:
-    one = nodefs.files(D, node(1, "2g"))
-    assert one[D / "sys-node/node0/cpulist"] == "0\n"
-    assert one[D / "sys-node/node0/cpumap"] == "1\n"
-    many = nodefs.files(D, node(33, "64g"))
-    assert many[D / "sys-node/node0/cpulist"] == "0-32\n"
-    assert many[D / "sys-node/node0/cpumap"] == "1,ffffffff\n"
+def test_the_cpus_can_be_counted_but_not_identified() -> None:
+    """cAdvisor counts the cpuN directories only while there is no node* to walk, and reports no
+    cpu ids only while none of them has a topology; with ids the kubelet pins kubepods to them."""
+    for cpu in (1, 2, 33):
+        paths = [p.relative_to(D) for p in nodefs.files(D, node(cpu, "64g"))]
+        assert not [p for p in paths if p.parts[0] == "sys-node" and p.parts[1].startswith("node")]
+        assert not [p for p in paths if "topology" in p.parts]
+        dirs = {p.parts[1] for p in paths if p.parts[0] == f"sys-cpu-{cpu}" and len(p.parts) == 3}
+        assert dirs == {f"cpu{i}" for i in range(cpu)}
+    assert nodefs.files(D, node(1, "2g"))[D / "sys-cpu-1/online"] == "0\n"
+    assert nodefs.files(D, node(33, "64g"))[D / "sys-cpu-33/online"] == "0-32\n"
 
 
-def test_links_point_every_cpu_at_the_real_sysfs_cpu() -> None:
-    assert nodefs.links(D, node(2, "4g")) == {
-        D / "sys-node/node0/cpu0": Path("/sys/devices/system/cpu/cpu0"),
-        D / "sys-node/node0/cpu1": Path("/sys/devices/system/cpu/cpu1"),
-    }
-
-
-def test_mounts_are_four_volume_lines_each_on_its_own_line() -> None:
-    assert nodefs.mounts(D) == (
+def test_mounts_are_six_volume_lines_each_on_its_own_line() -> None:
+    assert nodefs.mounts(D, node(2, "4g")) == (
         f"\nVolume={D}/meminfo:/proc/meminfo:ro"
+        f"\nVolume={D}/sys-cpu-2:/sys/devices/system/cpu:ro"
         f"\nVolume={D}/sys-node:/sys/devices/system/node:ro"
         f"\nVolume={D}/kubelet-reserved.conf"
         ":/etc/kubernetes/kubelet.conf.d/10-tk8s-reserved.conf:ro"
         f"\nVolume={D}/kubelet-config-dir.conf"
         ":/etc/systemd/system/kubelet.service.d/20-tk8s-config-dir.conf:ro"
+        f"\nVolume={D}/kubepods-cpus.conf"
+        ":/etc/systemd/system/kubepods.slice.d/50-tk8s-cpus.conf:ro"
     )
 
 

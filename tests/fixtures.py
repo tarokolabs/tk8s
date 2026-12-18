@@ -513,7 +513,6 @@ def ready_host(
     host.files[state / "init-config.yaml"] = kubeadm.render_init(ctx)
     for p, content in units.render(ctx).items():
         host.files[p] = content
-    host.links.update(units.links(ctx))
     host.files[state / "kubeconfig"] = kubeconfig.rename(
         ADMIN_CONF, c.name, f"https://{c.endpoint_ip}:6443"
     )

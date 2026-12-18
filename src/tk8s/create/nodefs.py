@@ -2,14 +2,21 @@
 
 podman's --cpus/--memory only set the container's cgroup. The kubelet sizes the node through
 cAdvisor, which never looks at the cgroup: memory is MemTotal from /proc/meminfo, the cpu count is
-the number of cpu directories under /sys/devices/system/node/node*. So a node reported the whole
-host, the scheduler overcommitted it and eviction never fired before the kernel's OOM killer.
+what sysfs lists. So a node reported the whole host, the scheduler overcommitted it and eviction
+never fired before the kernel's OOM killer.
 
-Three files per node, rendered here and bind-mounted by the node's Quadlet unit:
+Rendered here per node and bind-mounted by the node's Quadlet unit:
 - meminfo over /proc/meminfo: MemTotal is the node's memory (the two lines cAdvisor reads).
-- sys-node over /sys/devices/system/node: one node0 whose cpuN entries are symlinks to the real
-  /sys/devices/system/cpu/cpuN (topology and cache are real, only the count changes), plus the
-  small files cAdvisor and lscpu expect next to them.
+- sys-cpu-<n> over /sys/devices/system/cpu and sys-node over /sys/devices/system/node: n cpus to
+  count and nothing to identify them by. With no node* to walk, cAdvisor counts the cpuN
+  directories; with no topology in them it reports no cpu ids. The ids matter: the kubelet writes
+  every id it knows into kubepods.slice's cpuset on each start, so a cpu0..n-1 that looks real pins
+  the pods of every node on the host to the same n cpus. How much a node may use is podman's
+  --cpus, on whichever cpus are free.
+- kubepods-cpus.conf, a drop-in of kubepods.slice. Without ids the kubelet sets no cpuset, systemd
+  then leaves the cpuset controller off and the first kubelet start of every boot fails ("missing
+  controllers: cpuset"). Asking for a range turns it on; this one is wider than any host, so it
+  limits nothing (the kernel refuses a cpu it does not have, systemd logs that and goes on).
 - kubelet-reserved.conf into the kubelet's --config-dir: kubeReserved alone. With capacity now the
   node's own size there is nothing to put in systemReserved; the kubelet turns the reservation into
   the kubepods cgroup limit and the allocatable eviction signal itself.
@@ -25,10 +32,17 @@ KUBE_RESERVED_MEMORY = 512 * 2**20
 EVICTION_MEMORY = 500 * 2**20  # evictionHard memory.available in templates/init-config.yaml
 
 MEMINFO_MOUNT = "/proc/meminfo"
+SYS_CPU_MOUNT = "/sys/devices/system/cpu"
 SYS_NODE_MOUNT = "/sys/devices/system/node"
 DROP_IN_MOUNT = "/etc/kubernetes/kubelet.conf.d/10-tk8s-reserved.conf"
 CONFIG_DIR_MOUNT = "/etc/systemd/system/kubelet.service.d/20-tk8s-config-dir.conf"
-SYSFS_CPU = Path("/sys/devices/system/cpu")
+KUBEPODS_MOUNT = "/etc/systemd/system/kubepods.slice.d/50-tk8s-cpus.conf"
+
+KUBEPODS_CPUS = (
+    "# tkctl: keeps the cpuset controller on for kubepods; wider than any host, so no limit\n"
+    "[Slice]\n"
+    "AllowedCPUs=0-8191\n"
+)
 
 DROP_IN = (
     "apiVersion: kubelet.config.k8s.io/v1beta1\n"
@@ -61,50 +75,39 @@ def node_dir(state: Path, name: str) -> Path:
     return state / "nodes" / name
 
 
-def _cpumap(cpus: int) -> str:
-    """The kernel's cpumask text: 32-bit words from the top, hex, comma-separated."""
-    mask = (1 << cpus) - 1
-    words = []
-    while True:
-        words.append(f"{mask & 0xFFFFFFFF:x}")
-        mask >>= 32
-        if mask == 0:
-            break
-    return ",".join(reversed(words))
+def _sys_cpu(dir: Path, cpus: int) -> Path:
+    """Named after the count: a resume with another cpu mounts another directory, and no cpuN of
+    the old one is left to be counted."""
+    return dir / f"sys-cpu-{cpus}"
 
 
 def files(dir: Path, node: model.Node) -> dict[Path, str]:
-    """Every regular file under the node's directory, in write order."""
+    """Every file under the node's directory, in write order."""
     kb = memory_bytes(node.memory) // 1024
-    n0 = dir / "sys-node" / "node0"
+    cpu = _sys_cpu(dir, node.cpu)
+    cpus = "0\n" if node.cpu == 1 else f"0-{node.cpu - 1}\n"
     return {
         dir / "meminfo": f"MemTotal: {kb} kB\nSwapTotal: 0 kB\n",
         dir / "kubelet-reserved.conf": DROP_IN,
         dir / "kubelet-config-dir.conf": CONFIG_DIR_DROP_IN,
-        n0 / "cpulist": ("0" if node.cpu == 1 else f"0-{node.cpu - 1}") + "\n",
-        n0 / "cpumap": _cpumap(node.cpu) + "\n",
-        n0 / "distance": "10\n",
-        n0 / "meminfo": (
-            f"Node 0 MemTotal: {kb} kB\nNode 0 MemFree: {kb} kB\nNode 0 MemUsed: 0 kB\n"
-        ),
-        n0 / "hugepages" / "hugepages-2048kB" / "nr_hugepages": "0\n",
-        n0 / "hugepages" / "hugepages-1048576kB" / "nr_hugepages": "0\n",
+        dir / "kubepods-cpus.conf": KUBEPODS_CPUS,
+        dir / "sys-node" / "possible": "0\n",
+        cpu / "online": cpus,
+        cpu / "possible": cpus,
+        cpu / "present": cpus,
+        **{cpu / f"cpu{i}" / "online": "1\n" for i in range(node.cpu)},
     }
 
 
-def links(dir: Path, node: model.Node) -> dict[Path, Path]:
-    """node0/cpuN -> the real cpuN, one per cpu of the node."""
-    n0 = dir / "sys-node" / "node0"
-    return {n0 / f"cpu{i}": SYSFS_CPU / f"cpu{i}" for i in range(node.cpu)}
-
-
-def mounts(dir: Path) -> str:
+def mounts(dir: Path, node: model.Node) -> str:
     """The Volume= lines of the node's unit, each on a new line (the template's $node_mounts)."""
     return (
         f"\nVolume={dir}/meminfo:{MEMINFO_MOUNT}:ro"
+        f"\nVolume={_sys_cpu(dir, node.cpu)}:{SYS_CPU_MOUNT}:ro"
         f"\nVolume={dir}/sys-node:{SYS_NODE_MOUNT}:ro"
         f"\nVolume={dir}/kubelet-reserved.conf:{DROP_IN_MOUNT}:ro"
         f"\nVolume={dir}/kubelet-config-dir.conf:{CONFIG_DIR_MOUNT}:ro"
+        f"\nVolume={dir}/kubepods-cpus.conf:{KUBEPODS_MOUNT}:ro"
     )
 
 

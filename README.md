@@ -396,7 +396,7 @@ A few rules:
 /opt/taroko/images/<K8s version>/   # shared image store
 /opt/taroko/clusters/<name>/router/  # the VyOS configuration (tkctl.boot), generated from cluster.yaml
 /opt/taroko/cni/                 # CNI plugins
-/opt/taroko/clusters/<name>/nodes/<node>/  # the meminfo, NUMA node and kubelet reservation settings mounted into the node
+/opt/taroko/clusters/<name>/nodes/<node>/  # the meminfo, cpu count and kubelet settings mounted into the node
 /etc/containers/systemd/<name>/  # Quadlet units of the nodes and the router; systemctl status <name>.target
 /etc/systemd/system/<name>-routes.service  # routes from the host to the pod/service ranges; with multiple hosts only the operator host has it, and it also builds the tk8s-<name> macvlan shim
 /etc/systemd/system/<name>-underlay.service  # --network-driver bridge: on every host, runs before the containers: inter-host routes, proxy ARP for the LoadBalancer addresses, the nftables table

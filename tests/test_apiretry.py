@@ -55,6 +55,11 @@ def test_backoff_jitter_only_adds_up_to_its_fraction() -> None:
         "The connection to the server 172.22.0.2:6443 was refused - did you specify the right "
         "host or port?: dial tcp 172.22.0.2:6443: connect: connection refused",
         'Get "https://172.22.0.2:6443/api": net/http: TLS handshake timeout',
+        # as kubectl apply --server-side printed it when the VIP moved: klog lines, then the error
+        'E1218 17:09:07.149838  922382 request.go:1198] "Unexpected error when reading response '
+        'body" err="read tcp 172.22.1.254:47462->172.23.1.1:6443: read: connection reset by peer"\n'
+        "unexpected error when reading response body. Please retry. Original error: read tcp "
+        "172.22.1.254:47462->172.23.1.1:6443: read: connection reset by peer",
         "Error from server (ServiceUnavailable): the server is currently unable to handle the "
         "request",
     ],

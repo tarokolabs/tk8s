@@ -396,7 +396,7 @@ tkctl version
 /opt/taroko/images/<K8s 版本>/   # 共用 image store
 /opt/taroko/clusters/<名稱>/router/  # VyOS 的設定（tkctl.boot），依 cluster.yaml 產生
 /opt/taroko/cni/                 # CNI plugins
-/opt/taroko/clusters/<名稱>/nodes/<節點>/  # 節點掛進去的 meminfo、NUMA node 與 kubelet 的保留量設定
+/opt/taroko/clusters/<名稱>/nodes/<節點>/  # 節點掛進去的 meminfo、CPU 數量與 kubelet 設定
 /etc/containers/systemd/<名稱>/  # 節點與 router 的 Quadlet unit；systemctl status <名稱>.target
 /etc/systemd/system/<名稱>-routes.service  # 主機到 pod／service 網段的路由；多主機時只有操作台有，兼建 tk8s-<名稱> 這個 macvlan shim
 /etc/systemd/system/<名稱>-underlay.service  # --network-driver bridge：每台主機都有，容器之前跑：主機間路由、LoadBalancer 的 proxy ARP、nftables table

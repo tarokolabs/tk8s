@@ -21,6 +21,9 @@ NODES = (
 )
 
 
+ROOT_CPUS = f"/sys/fs/cgroup/{platform.CPUS}"
+
+
 def healthy(ctx: Context, host: FakeHost) -> None:
     c = ctx.require_cluster()
     ctx.cluster = c.model_copy(
@@ -33,6 +36,8 @@ def healthy(ctx: Context, host: FakeHost) -> None:
         "demo-worker-2 2 4Gi 1500m 3084Mi\n",
         "",
     )
+    for n in c.spec.nodes:
+        host.responses[("podman", "exec", n.name, "cat", ROOT_CPUS)] = Result(0, "0-7\n0-7\n", "")
     host.files[ctx.state_dir / "kubeconfig"] = "kind: Config\n"
     host.dirs.add(ctx.state_dir / "storage" / "pvc-1234_tk-verify_pvc")
     host.active.add("demo.target")
@@ -113,10 +118,11 @@ def lines(host: FakeHost, prefix: str) -> list[str]:
 def test_all_healthy_is_18_pass_2_skip(ctx: Context, host: FakeHost) -> None:
     healthy(ctx, host)
     assert verify.run(ctx) == 0
-    assert host.lines[-1] == "PASS 18  FAIL 0  SKIP 2"
+    assert host.lines[-1] == "PASS 19  FAIL 0  SKIP 2"
     for s in (
         "PASS  nodes: 3/3 Ready",
         "PASS  node sizes: capacity and allocatable follow cluster.yaml (kubeReserved 500m/512Mi)",
+        "PASS  node cpus: pods may run on every cpu, podman's --cpus is the limit",
         "PASS  kubelet: no runtime cgroup errors",
         "PASS  kube-system pods all Running",
         "PASS  cilium-operator: 0 restarts, Gateway API on",
@@ -155,7 +161,7 @@ def test_one_broken_component_is_one_fail_and_exit_1(ctx: Context, host: FakeHos
     host.responses[("kubectl", "top", "nodes")] = Result(1, "", "")
     assert verify.run(ctx) == 1
     assert "FAIL  kubectl top nodes — metrics-server not ready" in host.lines
-    assert host.lines[-1] == "PASS 17  FAIL 1  SKIP 2"
+    assert host.lines[-1] == "PASS 18  FAIL 1  SKIP 2"
 
 
 def test_kubelet_noise_is_reported_with_the_cgroup(ctx: Context, host: FakeHost) -> None:
@@ -448,6 +454,21 @@ def test_node_sizes_fail_names_the_node_whose_allocatable_lost_the_reservation(
     assert verify.run(ctx, only="node-sizes") == 1
     assert lines(host, "FAIL") == [
         "FAIL  node sizes — demo-worker-1: capacity 2/4Gi allocatable 2/3596Mi, want 1500m/3084Mi"
+    ]
+
+
+def test_node_cpus_names_a_node_whose_pods_are_pinned(ctx: Context, host: FakeHost) -> None:
+    healthy(ctx, host)
+    host.responses[("podman", "exec", "demo-worker-1", "cat", ROOT_CPUS)] = Result(
+        0, "0-7\n0-1\n", ""
+    )
+    host.responses[("podman", "exec", "demo-worker-2", "cat", ROOT_CPUS)] = Result(
+        1, "0-7\n", "No such file or directory"
+    )
+    assert verify.run(ctx, only="node-sizes") == 1
+    assert lines(host, "FAIL") == [
+        "FAIL  node cpus — demo-worker-1: pods on cpus 0-1 of 0-7; "
+        "demo-worker-2: cannot read cpuset.cpus.effective"
     ]
 
 
@@ -922,7 +943,7 @@ def test_ingress_and_hubble_skip_on_a_cluster_from_before_them(
         "SKIP  Ingress — cluster created before the Ingress controller (recreate it)" in host.lines
     )
     assert "SKIP  hubble — cluster created before Hubble relay and UI (recreate it)" in host.lines
-    assert host.lines[-1] == "PASS 16  FAIL 0  SKIP 4"
+    assert host.lines[-1] == "PASS 17  FAIL 0  SKIP 4"
     assert not any(c.input and "kind: Ingress" in c.input for c in host.calls)
     assert not any(c.argv[:4] == ["kubectl", "-n", "kube-system", "wait"] for c in host.calls)
 

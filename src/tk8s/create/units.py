@@ -8,7 +8,6 @@ routes unit that also builds the host's macvlan shim. An operator that runs no n
 target and the plain routes unit."""
 
 import hashlib
-import re
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network, summarize_address_range
 from pathlib import Path
@@ -84,12 +83,11 @@ def exempt_destinations(c: model.Cluster) -> list[str]:
 
 @dataclass(frozen=True)
 class HostFiles:
-    """What one host gets: the files in write order and the fake NUMA cpu symlinks."""
+    """What one host gets: the files in write order."""
 
     name: str  # "" on a single host, "operator" for an operator that runs no node
     host: Host
     files: dict[Path, str]
-    links: dict[Path, Path]
 
 
 def render(
@@ -202,13 +200,14 @@ def render(
         policy = state / "logs" / "apiserver" / "audit-policy.yaml"
         files[policy] = (p.home / "manifests" / "audit-policy.yaml").read_text()
     for n in mine_nodes:
-        # the files the node mounts over /proc/meminfo, /sys/devices/system/node and the kubelet
-        # drop-in directory (nodefs); a cluster from before node sizing gets none and today's unit
+        # the files the node mounts over /proc/meminfo, sysfs's cpu and node directories and the
+        # systemd and kubelet drop-ins (nodefs); a cluster from before node sizing gets none and
+        # today's unit
         node_mounts = ""
         if sized(c):
             d = nodefs.node_dir(state, n.name)
             files.update(nodefs.files(d, n))
-            node_mounts = nodefs.mounts(d)
+            node_mounts = nodefs.mounts(d, n)
         files[unit_dir / f"{n.name}.container"] = template(
             p.home,
             "node.container",
@@ -439,17 +438,14 @@ def render_routes_macvlan(ctx: Context, c: model.Cluster, me: model.Host) -> str
 
 
 def per_host(ctx: Context, cluster: model.Cluster | None = None) -> list[HostFiles]:
-    """Every host's files and links: one entry on a single host; on several, one per node host
+    """Every host's files: one entry on a single host; on several, one per node host
     in cluster.yaml order plus the operator when it runs no node."""
     c = cluster or ctx.require_cluster()
     if not c.multi_host:
-        return [HostFiles("", ctx.host, render(ctx, c), links(ctx, c))]
-    out = [
-        HostFiles(name, h, render(ctx, c, name), links(ctx, c, name))
-        for name, h in ctx.node_hosts()
-    ]
+        return [HostFiles("", ctx.host, render(ctx, c))]
+    out = [HostFiles(name, h, render(ctx, c, name)) for name, h in ctx.node_hosts()]
     if all(hf.host is not ctx.host for hf in out):
-        out.append(HostFiles("operator", ctx.host, render(ctx, c, "operator"), {}))
+        out.append(HostFiles("operator", ctx.host, render(ctx, c, "operator")))
     return out
 
 
@@ -457,52 +453,6 @@ def sized(c: model.Cluster) -> bool:
     """Created by a tkctl that sizes nodes: status.node_capacity. Older clusters keep the units
     they were created with."""
     return c.status is not None and c.status.node_capacity
-
-
-def _nodes_on(c: model.Cluster, host_name: str | None) -> list[model.Node]:
-    return [n for n in c.spec.nodes if host_name is None or n.host == host_name]
-
-
-def links(
-    ctx: Context, cluster: model.Cluster | None = None, host_name: str | None = None
-) -> dict[Path, Path]:
-    """The cpu symlinks of every node's fake NUMA node, path -> target (none for an old
-    cluster); on several hosts those of one host's nodes."""
-    c = cluster or ctx.require_cluster()
-    if not sized(c):
-        return {}
-    state = ctx.paths.state_dir(c.name)
-    out: dict[Path, Path] = {}
-    for n in _nodes_on(c, host_name):
-        out.update(nodefs.links(nodefs.node_dir(state, n.name), n))
-    return out
-
-
-def _stale_links_on(
-    ctx: Context, c: model.Cluster, host: Host, host_name: str | None
-) -> list[Path]:
-    wanted = set(links(ctx, c, host_name))
-    state = ctx.paths.state_dir(c.name)
-    out: list[Path] = []
-    for n in _nodes_on(c, host_name):
-        n0 = nodefs.node_dir(state, n.name) / "sys-node" / "node0"
-        out += [
-            n0 / e
-            for e in host.listdir(n0)
-            if re.fullmatch(r"cpu[0-9]+", e) and n0 / e not in wanted
-        ]
-    return out
-
-
-def stale_links(ctx: Context, cluster: model.Cluster | None = None) -> list[Path]:
-    """cpuN entries in a node's fake NUMA node that the cluster no longer wants (a resume with a
-    smaller cpu): cAdvisor would count them. Checked on the host each node runs on."""
-    c = cluster or ctx.require_cluster()
-    if not sized(c):
-        return []
-    if not c.multi_host:
-        return _stale_links_on(ctx, c, ctx.host, None)
-    return [p for name, h in ctx.node_hosts() for p in _stale_links_on(ctx, c, h, name)]
 
 
 def missing_node_files(ctx: Context, cluster: model.Cluster | None = None) -> list[Path]:
@@ -517,7 +467,6 @@ def missing_node_files(ctx: Context, cluster: model.Cluster | None = None) -> li
         host = ctx.host_for(n.name)
         d = nodefs.node_dir(state, n.name)
         missing += [p for p in nodefs.files(d, n) if host.read(p) is None]
-        missing += [p for p in nodefs.links(d, n) if host.readlink(p) is None]
     return missing
 
 
@@ -538,9 +487,7 @@ def done(ctx: Context, cluster: model.Cluster | None = None) -> bool:
             for path, content in hf.files.items()
         ):
             return False
-        if any(hf.host.readlink(path) != target for path, target in hf.links.items()):
-            return False
-    return not stale_links(ctx, cluster)
+    return True
 
 
 def stop_changed_route_units(ctx: Context, c: model.Cluster, hf: HostFiles) -> list[Path]:
@@ -580,13 +527,7 @@ def run(ctx: Context, cluster: model.Cluster | None = None) -> None:
         for path, content in hf.files.items():
             mode = 0o755 if path.suffix == ".script" else 0o644
             hf.host.write(path, content, sudo=needs_sudo(ctx, path), mode=mode)
-        for path, target in hf.links.items():
-            hf.host.symlink(path, target)
         start_route_units(ctx, c, hf, stale)
-    for name, h in ctx.node_hosts():
-        c = cluster or ctx.require_cluster()
-        for path in _stale_links_on(ctx, c, h, name if c.multi_host else None):
-            h.remove(path)
 
 
 PHASE = Phase(

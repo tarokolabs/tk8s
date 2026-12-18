@@ -138,7 +138,7 @@ def trimmed(ctx: Context) -> model.Cluster:
 
 
 def node_dir(ctx: Context) -> Path:
-    """The node's meminfo, NUMA node and kubelet drop-in under <state>/nodes/."""
+    """The node's meminfo, cpu count and drop-ins under <state>/nodes/."""
     return nodefs.node_dir(ctx.paths.state_dir(ctx.cluster_name), require_node(ctx))
 
 

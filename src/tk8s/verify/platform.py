@@ -84,6 +84,29 @@ def check_node_sizes(r: Report) -> None:
             f"(kubeReserved {nodefs.KUBE_RESERVED_CPU_MILLI}m/"
             f"{nodefs.KUBE_RESERVED_MEMORY // 2**20}Mi)"
         )
+    check_node_cpus(r)
+
+
+CPUS = "cpuset.cpus.effective"
+
+
+def check_node_cpus(r: Report) -> None:
+    """The pods of a node may run on every cpu the node may: a kubelet that knows cpu ids pins
+    kubepods to them, the same few for every node on the host (nodefs)."""
+    bad = []
+    for n in r.ctx.require_cluster().spec.nodes:
+        got = podman.exec_(
+            r.ctx, n.name, "cat", f"/sys/fs/cgroup/{CPUS}", f"/sys/fs/cgroup/kubepods.slice/{CPUS}"
+        )
+        cpus = got.stdout.split()
+        if got.returncode != 0 or len(cpus) != 2:
+            bad.append(f"{n.name}: cannot read {CPUS}")
+        elif cpus[0] != cpus[1]:
+            bad.append(f"{n.name}: pods on cpus {cpus[1]} of {cpus[0]}")
+    if bad:
+        r.ng("node cpus", "; ".join(bad))
+    else:
+        r.ok("node cpus: pods may run on every cpu, podman's --cpus is the limit")
 
 
 def check_kubelet(r: Report) -> None:
