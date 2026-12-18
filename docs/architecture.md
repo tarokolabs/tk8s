@@ -19,6 +19,13 @@ tk8s 在一台（或同一個 L2 上的多台）Linux 主機上以 podman 容器
 - `add node` 沒有 `--phase`：它的 phase 是 create 的子集加 join，新增中斷後用 `tkctl join node` 完成後續步驟。
 - 有跳過任何 phase 的叢集不標 Ready：`get clusters` 顯示 Creating，節點動詞會拒絕，再執行同一個 `create` 把跳過的做完才算完成。`--skip-phases cni,addons` 因此可以當「只到 kubeadm、CNI 自己裝」的練習環境，裝好 CNI 後叢集仍停在 Creating，這是刻意的。
 
+- create 失敗或按 Ctrl-C 時，`Runner.failed_at` 記著停在哪個 phase，最後一行印出它和「重跑同一個指令會從那裡接著做」。重跑也一樣會失敗的不印：preflight、plan、dry run，以及跑完卻仍未完成的 phase（`NotDone`，那是 bug）。等待逾時是 `WaitTimeout`，印自己的提示（含 `TK_WAIT_SCALE`）。
+
+等待與重試：
+
+- 等待一律走 `phases.py` 的 `wait_for`／`rounds_for`／`scaled`，上限寫成秒數，再乘 `TK_WAIT_SCALE`（預設 1）；逾時訊息的時間從實際上限算出來，不寫死。新的等待不要自己寫迴圈次數。
+- `apiretry.py` 仿照 apimachinery 的 `wait.Backoff`（2、4、8、16 秒，加一點 jitter，共五次），只在 `create` 時重試 apiserver 的暫時性錯誤。只認 `TRANSIENT` 裡的已知訊息，而且只看輸出的最後一行，所以 manifest 寫錯、物件不存在會立刻失敗。`verify`、`describe` 等動詞不重試。
+
 步驟的切法仿照 kubeadm 的 phase：preflight、plan、images、units、nodes、kubeadm（render、init、kubeconfig、join）、cni、addons。
 
 ## 程式碼怎麼讀
@@ -26,7 +33,8 @@ tk8s 在一台（或同一個 L2 上的多台）Linux 主機上以 podman 容器
 ```
 src/tk8s/
   cli.py args.py verbs.py   # 參數解析、旗標驗證、每個動詞一個 cmd_*
-  phases.py                 # Phase、Runner、Context
+  phases.py                 # Phase、Runner、Context、等待上限（wait_for、TK_WAIT_SCALE）
+  apiretry.py               # create 期間 apiserver 暫時性錯誤的退避重試
   host.py                   # 執行指令與寫檔的唯一入口；DryRunHost 只印、FakeHost 給測試
   podman.py                 # 問 podman 物件在不在、在節點容器裡跑指令：全 repo 只有這裡拼這些 argv
   model.py                  # cluster.yaml 的型別（pydantic，frozen，extra=forbid）
@@ -164,6 +172,18 @@ tkctl 渲染的是 `tkctl.boot`；VyOS 開機前的 `vyos-preconfig-bootup.scrip
 ## 自帶 Cilium 設定
 
 `spec.cilium_values`（`--cilium-set` 疊在上面，同 key 旗標勝）是使用者自己的 Helm 值，型別照 YAML 保留（str／int／bool，不收 float）。`create/cilium_values.py` 是唯一的邏輯所在：`set_args` 把它們排序後接在 `tkctl_settings` 之後（bool／int 走 `--set`、字串走 `--set-string` 保字面、`{a,b}` 原樣當 list，字串裡的 `\` 與 `,` 跳脫），`rejected` 用 `PROTECTED` 清單（結尾 `.` 是前綴、其餘精確，另外擋「祖先 key」如整個 `hubble`）在 plan 的 `validate` 擋掉 tkctl 自己的 key，`tests/test_cni.py` 釘住 `tkctl_settings` 的每個 key 都在清單裡。同一組 `--set` 也進 `images.py` 的 `cilium install --dry-run`，所以會多 image 的值在 create 的 images 階段就列出來（`tkctl pull images` 沒有叢集，帶不到）。resume 時 `cluster.yaml` 的值與定義檔不同會被 plan 拒絕：cni 階段只在沒做完時重跑，改值不是每個叢集都會套到。`describe` 在 `Kubernetes:` 行後列出它們（字串加引號，分得出 `"true"` 與 `true`）。cilium-cli 的 `--set` 整個透傳給 Helm（VM 實測，不先按逗號切）；chart 的 schema 沒有 `additionalProperties: false`，拼錯的 key 不會報錯。
+
+## 自帶 kubeadm 設定
+
+`spec.kubeadm_config`（`--kubeadm-config FILE` 以同一套規則合併在上面）是使用者自己的 InitConfiguration、ClusterConfiguration、KubeletConfiguration 欄位，以 kind 為鍵。`create/kubeadm_config.py` 是唯一的邏輯所在：
+
+- `render` 先照樣板產生 init 設定，`apply` 再把使用者的欄位合併進去；沒有自帶設定時，檔案一個字都不變。map 逐層合併；各元件的 `extraArgs`、`extraEnvs`、`extraVolumes` 以 `name` 對應，`certSANs` 是附加，其他 list 整個取代。
+- `rejected` 用 `PROTECTED`、`PROTECTED_NAMES`、`PROTECTED_MOUNTS` 在 plan 擋掉 tkctl 自己的欄位（叢集、`verify` 或其他 phase 依賴它們），`STRUCTURE` 擋掉型別不對、會把 tkctl 的值整段清掉的寫法（例如 `apiServer: null`）。
+- `JoinConfiguration` 不收。join 的節點從 `kubeadm-config`、`kubelet-config` 兩個 ConfigMap 拿到 ClusterConfiguration 與 KubeletConfiguration；InitConfiguration 只影響第一台 control plane。
+- `kubeadm init` 之前在節點裡跑 `kubeadm config validate`，拼錯的欄位在這裡停下；續跑一個做到一半的 init 時不再驗。
+- init 只讀一次設定，所以 resume 時設定不同會被 plan 拒絕。
+
+tkctl 自己的 init 設定把 `kubernetesAPICall`、`etcdAPICall` 兩個 timeouts 放寬到 5 分鐘，使用者可以覆蓋。
 
 ## Cluster Mesh
 
