@@ -19,6 +19,9 @@ TRANSIENT = (
     "etcdserver: request timed out",
     "Client.Timeout exceeded",
     "connection refused",
+    # bgp mode: a control plane that withdraws the VIP moves its connections to another one, which
+    # resets them; a proxy does the same when it drops a backend
+    "connection reset by peer",
     "TLS handshake timeout",
     "the server is currently unable to handle the request",
 )

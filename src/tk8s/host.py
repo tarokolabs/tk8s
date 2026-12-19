@@ -7,7 +7,6 @@ that can be pasted back into a terminal, so a student can redo any step by hand.
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -180,23 +179,6 @@ class Host:
 
     def is_active(self, unit: str) -> bool:
         return self.run(["systemctl", "is-active", "--quiet", unit], check=False).returncode == 0
-
-    def symlink(self, path: Path, target: Path) -> None:
-        """path -> target, created or replaced (ln -sfn); parents created."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_symlink():
-            if os.readlink(path) == str(target):
-                return
-            path.unlink()
-        elif path.is_dir():
-            shutil.rmtree(path)
-        elif path.exists():
-            path.unlink()
-        os.symlink(target, path)
-
-    def readlink(self, path: Path) -> Path | None:
-        """The target of a symlink, None when path is not one."""
-        return Path(os.readlink(path)) if path.is_symlink() else None
 
 
 # ---- a host reached over ssh
@@ -386,17 +368,6 @@ class SshHost(Host):
         else:
             self.run(["mkdir", "-p", str(path)], capture=True)
 
-    def symlink(self, path: Path, target: Path) -> None:
-        if self.readlink(path) == target:
-            return
-        self.run(["mkdir", "-p", str(path.parent)], capture=True)
-        self.run(["rm", "-rf", str(path)], capture=True)
-        self.run(["ln", "-s", str(target), str(path)], capture=True)
-
-    def readlink(self, path: Path) -> Path | None:
-        r = self.run(["readlink", str(path)], capture=True, check=False)
-        return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
-
 
 class DryRunHost(Host):
     """Prints what would happen: commands as `$` lines, files as `# ---- path` + content (the
@@ -461,12 +432,6 @@ class DryRunHost(Host):
     def is_active(self, unit: str) -> bool:
         return False
 
-    def symlink(self, path: Path, target: Path) -> None:
-        self.run(["ln", "-sfn", str(target), str(path)])
-
-    def readlink(self, path: Path) -> Path | None:
-        return None
-
 
 @dataclass
 class Call:
@@ -497,7 +462,6 @@ class FakeHost(Host):
     nft: set[str] = field(default_factory=set)  # the nftables tables (family table) that exist
     routes: set[str] = field(default_factory=set)  # host routes by prefix (`ip route show P`)
     lines: list[str] = field(default_factory=list)
-    links: dict[Path, Path] = field(default_factory=dict)  # symlink path -> target
     label: str | None = None  # a remote host: `$` lines take the ssh form
 
     def __post_init__(self) -> None:
@@ -606,13 +570,12 @@ class FakeHost(Host):
     def remove(self, path: Path) -> None:
         self.calls.append(Call(["rm", "-f", str(path)], False, {}))
         self.files.pop(path, None)
-        self.links.pop(path, None)
 
     def exists(self, path: Path) -> bool:
         return path in self.files or path in self.dirs
 
     def listdir(self, path: Path) -> list[str]:
-        return sorted({p.name for p in (*self.files, *self.dirs, *self.links) if p.parent == path})
+        return sorted({p.name for p in (*self.files, *self.dirs) if p.parent == path})
 
     def writable(self, path: Path) -> bool:
         return path not in self.unwritable
@@ -628,10 +591,3 @@ class FakeHost(Host):
         if isinstance(answer, Exception):
             raise answer
         return unit in self.active
-
-    def symlink(self, path: Path, target: Path) -> None:
-        self.calls.append(Call(["ln", "-sfn", str(target), str(path)], False, {}))
-        self.links[path] = target
-
-    def readlink(self, path: Path) -> Path | None:
-        return self.links.get(path)

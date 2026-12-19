@@ -14,12 +14,13 @@ def test_render_lists_the_files_in_write_order(ctx: Context) -> None:
         "meminfo",
         "kubelet-reserved.conf",
         "kubelet-config-dir.conf",
-        "cpulist",
-        "cpumap",
-        "distance",
-        "meminfo",
-        "nr_hugepages",
-        "nr_hugepages",
+        "kubepods-cpus.conf",
+        "possible",
+        "online",
+        "possible",
+        "present",
+        "online",
+        "online",
     ]
     assert [p.name for p in paths] == [
         "demo.network",
@@ -268,74 +269,64 @@ def old_cluster(ctx: Context) -> model.Cluster:
 def test_node_files_come_right_before_each_node_unit(ctx: Context) -> None:
     names = [p.name for p in units.render(ctx)]
     i = names.index("demo-worker-1.container")
-    assert names[i - 9 : i] == [
+    assert names[i - 10 : i] == [
         "meminfo",
         "kubelet-reserved.conf",
         "kubelet-config-dir.conf",
-        "cpulist",
-        "cpumap",
-        "distance",
-        "meminfo",
-        "nr_hugepages",
-        "nr_hugepages",
+        "kubepods-cpus.conf",
+        "possible",
+        "online",
+        "possible",
+        "present",
+        "online",
+        "online",
     ]
     d = ctx.state_dir / "nodes" / "demo-worker-1"
     assert units.render(ctx)[d / "meminfo"] == "MemTotal: 4194304 kB\nSwapTotal: 0 kB\n"
 
 
-def test_node_unit_mounts_the_three_files(ctx: Context) -> None:
+def test_node_unit_mounts_the_node_files(ctx: Context) -> None:
     unit = units.render(ctx)[ctx.paths.unit_dir / "demo" / "demo-worker-1.container"]
     d = ctx.state_dir / "nodes" / "demo-worker-1"
     assert (
         f"Volume={ctx.paths.wulin_dir}:/opt/taroko/wulin\n"
         f"Volume={d}/meminfo:/proc/meminfo:ro\n"
+        f"Volume={d}/sys-cpu-2:/sys/devices/system/cpu:ro\n"
         f"Volume={d}/sys-node:/sys/devices/system/node:ro\n"
         f"Volume={d}/kubelet-reserved.conf:/etc/kubernetes/kubelet.conf.d/10-tk8s-reserved.conf:ro\n"
         f"Volume={d}/kubelet-config-dir.conf"
         ":/etc/systemd/system/kubelet.service.d/20-tk8s-config-dir.conf:ro\n"
+        f"Volume={d}/kubepods-cpus.conf"
+        ":/etc/systemd/system/kubepods.slice.d/50-tk8s-cpus.conf:ro\n"
         "StopTimeout=60\n"
     ) in unit
 
 
-def test_links_are_one_per_cpu_and_run_creates_them(ctx: Context, host: FakeHost) -> None:
-    d = ctx.state_dir / "nodes" / "demo-control-plane-1" / "sys-node" / "node0"
-    assert units.links(ctx)[d / "cpu1"] == Path("/sys/devices/system/cpu/cpu1")
-    assert len(units.links(ctx)) == 6  # three nodes x 2 cpus
-    assert not units.done(ctx)
+def test_a_resume_with_another_cpu_mounts_another_directory(ctx: Context, host: FakeHost) -> None:
+    """The old cpuN directories stay on the host, unmounted: cAdvisor must not count them."""
     units.run(ctx)
-    assert host.readlink(d / "cpu0") == Path("/sys/devices/system/cpu/cpu0")
     assert units.done(ctx)
-    host.links.pop(d / "cpu0")
-    assert not units.done(ctx)
+    c = ctx.require_cluster()
+    nodes = [n.model_copy(update={"cpu": 1}) for n in c.spec.nodes]
+    one = c.model_copy(update={"spec": c.spec.model_copy(update={"nodes": nodes})})
+    assert not units.done(ctx, one)
+    unit = units.render(ctx, one)[ctx.paths.unit_dir / "demo" / "demo-worker-1.container"]
+    assert "/sys-cpu-1:/sys/devices/system/cpu:ro\n" in unit and "sys-cpu-2" not in unit
 
 
 def test_an_old_cluster_renders_todays_units_and_no_node_files(ctx: Context) -> None:
     old = old_cluster(ctx)
     files = units.render(ctx, old)
     assert not any("/nodes/" in str(p) for p in files)
-    assert units.links(ctx, old) == {}
     unit = files[ctx.paths.unit_dir / "demo" / "demo-worker-1.container"]
     assert "kubelet.conf.d" not in unit and "/proc/meminfo" not in unit
     assert f"Volume={ctx.paths.wulin_dir}:/opt/taroko/wulin\nStopTimeout=60\n" in unit
 
 
-def test_run_removes_cpu_links_a_resume_no_longer_wants(ctx: Context, host: FakeHost) -> None:
-    """A resume with a smaller cpu must not leave the old cpuN symlinks: cAdvisor counts them."""
-    n0 = ctx.state_dir / "nodes" / "demo-worker-1" / "sys-node" / "node0"
-    host.symlink(n0 / "cpu2", Path("/sys/devices/system/cpu/cpu2"))
-    host.symlink(n0 / "cpu3", Path("/sys/devices/system/cpu/cpu3"))
-    units.run(ctx)
-    assert host.readlink(n0 / "cpu2") is None and host.readlink(n0 / "cpu3") is None
-    assert host.readlink(n0 / "cpu1") == Path("/sys/devices/system/cpu/cpu1")
-    assert units.done(ctx)
-    host.symlink(n0 / "cpu2", Path("/sys/devices/system/cpu/cpu2"))
-    assert not units.done(ctx)
-
-
 def test_a_cluster_without_status_renders_todays_units_too(ctx: Context) -> None:
     none = ctx.require_cluster().model_copy(update={"status": None})
     files = units.render(ctx, none)
-    assert not any("/nodes/" in str(p) for p in files) and units.links(ctx, none) == {}
+    assert not any("/nodes/" in str(p) for p in files)
     assert files == units.render(ctx, old_cluster(ctx))
 
 
@@ -414,10 +405,6 @@ def test_each_host_gets_its_own_network_units_target_and_routes(
     assert state / "router-2" / "tkctl.boot" not in a and state / "router-2" / "tkctl.boot" in b
     assert state / "nodes" / "demo-control-plane-3" / "meminfo" in by["c"].files
     assert state / "nodes" / "demo-control-plane-3" / "meminfo" not in a
-    assert set(by["c"].links) == {
-        state / "nodes" / "demo-control-plane-3" / "sys-node" / "node0" / f"cpu{i}"
-        for i in range(2)
-    }
 
 
 def test_an_operator_outside_the_node_hosts_gets_routes_only(

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tk8s import verbs
 from tk8s.args import add_create_flags
 from tk8s.cli import NOUNS, main
 
@@ -992,10 +993,14 @@ def test_verbose_adds_the_command_lines_and_quiet_is_gone(
 ) -> None:
     rc, out = run(capsys, "create", "cluster", "demo", "--dry-run")
     assert rc == 0 and "[units]" in out and "  $ " not in out
-    rc, out = run(capsys, "create", "cluster", "demo", "--dry-run", "-v")
-    assert rc == 0 and "  $ ln -sfn /sys/devices/system/cpu/cpu0 " in out
-    rc, out = run(capsys, "--verbose", "create", "cluster", "demo", "--dry-run")
-    assert rc == 0 and "  $ ln -sfn " in out
+    for argv in (
+        ["create", "cluster", "demo", "--dry-run", "-v"],
+        ["--verbose", "get", "clusters"],
+    ):
+        assert run(capsys, *argv)[0] == 0  # accepted anywhere on the line
+    for verbose in (False, True):
+        verbs.make_context(dry_run=True, verbose=verbose).host.run(["true"])
+        assert ("  $ true" in capsys.readouterr().out) is verbose
     rc, out = run(capsys, "create", "cluster", "demo", "--dry-run", "--quiet")
     assert rc != 0 and "unrecognized arguments: --quiet" in out
     rc, out = run(capsys, "--help")
