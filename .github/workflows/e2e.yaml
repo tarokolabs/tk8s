@@ -57,6 +57,11 @@ jobs:
           - k8s: ${{ needs.versions.outputs.default }}
             ha: proxy
             mesh: true
+          # gVisor once, on the default version (CRI-O 1.36 has no gVisor support); bgp because an
+          # entry with ha: proxy would be merged into the matrix's own
+          - k8s: ${{ needs.versions.outputs.default }}
+            ha: bgp
+            gvisor: true
     steps:
       - uses: actions/checkout@v4
       - name: Prepare the runner (podman 5 built from source, helpers from OBS, swap off, sudo)
@@ -118,6 +123,16 @@ jobs:
         run: |
           prev=$(sed -nE 's/^  previous: *"([^"]+)"/\1/p' versions.yaml)
           tkctl pull images --k8s "$prev"
+      - name: Put the gVisor release in tkctl's cache (gvisor)
+        if: matrix.gvisor
+        run: |
+          set -eux
+          v=$(sed -nE 's/^gvisor: *"([^"]+)"/\1/p' versions.yaml); [ -n "$v" ]
+          cd "$(mktemp -d)"
+          url="https://storage.googleapis.com/gvisor/releases/release/$v/x86_64/gvisor.tar.zstd"
+          curl -fsSL --retry 3 -O "$url" -O "$url.sha512"
+          sha512sum -c gvisor.tar.zstd.sha512
+          mv gvisor.tar.zstd "/opt/taroko/cache/gvisor-$v.tar.zstd"
       - name: Block every host tkctl downloads from
         run: |
           # The runner must keep talking to GitHub, so this is a hosts-file block rather than an egress
@@ -125,9 +140,10 @@ jobs:
           printf '0.0.0.0 %s # tk8s-offline\n' quay.io registry.k8s.io docker.io registry-1.docker.io ghcr.io raw.githubusercontent.com objects.githubusercontent.com dl.k8s.io storage.googleapis.com helm.cilium.io | sudo tee -a /etc/hosts
       - name: Create a cluster (offline)
         env:
-          DATAPATH: ${{ inputs.datapath || 'auto' }}
+          # auto is netkit on the runner's kernel, and a gVisor sandbox has no network under netkit
+          DATAPATH: ${{ matrix.gvisor && 'veth' || inputs.datapath || 'auto' }}
           TK_OFFLINE: "1"
-        run: time tkctl create cluster ci --workers 1 --k8s "${{ matrix.k8s }}" --datapath "$DATAPATH" --apiserver-lb "${{ matrix.ha }}" --routers "${{ matrix.routers || 1 }}"
+        run: time tkctl create cluster ci --workers 1 --k8s "${{ matrix.k8s }}" --datapath "$DATAPATH" --apiserver-lb "${{ matrix.ha }}" --routers "${{ matrix.routers || 1 }}" ${{ matrix.gvisor && '--gvisor' || '' }}
       - name: Verify
         run: tkctl verify cluster ci
       - name: Mesh with a second cluster on the previous Kubernetes
@@ -240,7 +256,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: e2e-logs-${{ github.run_id }}-${{ matrix.k8s }}-${{ matrix.ha }}-r${{ matrix.routers || 1 }}${{ matrix.mesh && '-mesh' || '' }}
+          name: e2e-logs-${{ github.run_id }}-${{ matrix.k8s }}-${{ matrix.ha }}-r${{ matrix.routers || 1 }}${{ matrix.mesh && '-mesh' || '' }}${{ matrix.gvisor && '-gvisor' || '' }}
           path: logs/
       - name: Delete the cluster
         if: always()

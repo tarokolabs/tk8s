@@ -13,8 +13,11 @@ cilium_cli: "v0.20.3"
 cni_plugins: "v1.10.0"
 metrics_server: "v0.9.1"
 local_path_provisioner: "v0.0.39"
-# gVisor release (single gvisor.tar.zstd per release); installed into nodes by addons:gvisor
-gvisor: "20261214.0"
+# gVisor release (single gvisor.tar.zstd per release); installed into nodes by addons:gvisor.
+# Not the newest on purpose: 20261019.0 is the last one that runs under CRI-O. From 20261026.0 runsc
+# refuses the pod's UTS namespace (gvisor/gvisor#16675), from 20261123.1 the shim speaks only task v3,
+# which no CRI-O does (cri-o/cri-o#10610). Move it when that is solved and the gvisor job of e2e passes.
+gvisor: "20261019.0"
 gateway_api: "v1.6.3"
 # The router container of every cluster (VyOS rolling, built from the nightly ISO by
 # images/router/; the apiserver load balancer and, from Plan 2 on, the BGP router). The build
