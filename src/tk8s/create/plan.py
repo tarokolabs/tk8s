@@ -217,6 +217,17 @@ class Allocation:
     lb_range: str  # the pool's last LB_POOL addresses
 
 
+def pool_need(s: model.UserSpec) -> int:
+    """The smallest pool this definition fits in (allocate and allocate_bridge refuse less)."""
+    tail = MESH_POOL + LB_POOL
+    net = s.network
+    if net is not None and net.driver == "bridge":
+        return tail
+    physical = 2 if net is not None and net.routers == 2 else 0
+    shim = 1 if any(h.ssh is None for h in s.hosts or []) else 0
+    return 1 + physical + shim + sum(g.count for g in s.nodes) + tail
+
+
 def allocate(
     pool: list[IPv4Address], *, shim: bool, routers: Literal[1, 2], nodes: int
 ) -> Allocation:
@@ -699,8 +710,8 @@ def check_resume(
     was = existing.spec
     if was.hosts is None:
         raise PlanError(
-            f"cluster {name} is being created on a single host; rerun without --hosts, "
-            f"or delete it first: tkctl delete cluster {name}"
+            f"cluster {name} is being created on a single host; rerun without "
+            f"--multi-host/--hosts, or delete it first: tkctl delete cluster {name}"
         )
     for h in hosts:
         old = next((x for x in was.hosts if x.name == h.name), None)
@@ -718,7 +729,8 @@ def check_resume(
     if [(h.name, h.ssh) for h in was.hosts] != [(h.name, h.ssh) for h in hosts]:
         raise PlanError(
             f"cluster {name} is being created on hosts {', '.join(h.name for h in was.hosts)}; "
-            f"rerun with the same --hosts, or delete it first: tkctl delete cluster {name}"
+            f"rerun with --hosts {','.join(h.name for h in was.hosts)}, or delete it first: "
+            f"tkctl delete cluster {name}"
         )
     same = [(n.name, n.ip, n.host) for n in was.nodes] == [(n.name, n.ip, n.host) for n in nodes]
     if (

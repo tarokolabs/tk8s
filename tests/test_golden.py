@@ -18,6 +18,12 @@ def normalise(out: str, tmp: Path) -> str:
     return re.sub(r"^  tk8s: .*$", "  tk8s: <VERSION>", out, flags=re.M)
 
 
+HOSTS = (  # what tkctl add host wrote for the multi-host cases
+    "hosts:\n  - {name: a, ssh: local}\n  - {name: b, ssh: tux@192.168.1.231}\n"
+    "  - {name: c, ssh: 192.168.1.232}\n"
+)
+
+
 @pytest.mark.parametrize(
     ("name", "argv"),
     [
@@ -62,7 +68,7 @@ def normalise(out: str, tmp: Path) -> str:
                 "--preset",
                 "ha",
                 "--hosts",
-                "a=local,b=tux@192.168.1.231,c=192.168.1.232",
+                "a,b,c",
                 "--ip-range",
                 "192.168.1.64-70,192.168.1.80-89",
                 "--dry-run",
@@ -75,7 +81,7 @@ def normalise(out: str, tmp: Path) -> str:
                 "cluster",
                 "bridge",
                 "--hosts",
-                "a=local,b=tux@192.168.1.231,c=192.168.1.232",
+                "a,b,c",
                 "--ip-range",
                 "192.168.1.70-75",
                 "--network-driver",
@@ -97,6 +103,7 @@ def test_dry_run_matches_golden(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("TK_DATA_DIR", str(tmp_path))
+    (tmp_path / "hosts.yaml").write_text(HOSTS)
     assert main(argv) == 0
     out = normalise(capsys.readouterr().out, tmp_path)
     golden = GOLDEN / f"{name}.dry-run.txt"

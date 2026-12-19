@@ -29,6 +29,10 @@ class Paths:
     def cache_dir(self) -> Path:
         return self.data_dir / "cache"
 
+    @property
+    def registry_file(self) -> Path:
+        return self.data_dir / "hosts.yaml"  # tkctl add host, add iprange
+
     def state_dir(self, cluster: str) -> Path:
         return self.clusters_dir / cluster
 
