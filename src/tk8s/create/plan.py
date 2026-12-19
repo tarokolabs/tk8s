@@ -27,6 +27,19 @@ class PlanError(Exception):
     pass
 
 
+GVISOR_MINOR = (1, 37)  # the first CRI-O that can start gVisor's shim (cri-o/cri-o#9974)
+
+
+def check_gvisor_kubernetes(k8s: str) -> None:
+    """Refused here: the create would finish and every gVisor pod stay in ContainerCreating."""
+    major, minor = k8s.split(".")[:2]
+    if (int(major), int(minor)) < GVISOR_MINOR:
+        raise PlanError(
+            f"gvisor needs Kubernetes {GVISOR_MINOR[0]}.{GVISOR_MINOR[1]} or newer: "
+            f"the CRI-O of {k8s} cannot run it"
+        )
+
+
 def check_memory_minimum(memory: str) -> None:
     """Below 2G the kubelet's 512Mi reservation and 500Mi eviction threshold leave nothing."""
     if nodefs.memory_bytes(memory) < 2 * 2**30:
@@ -648,10 +661,14 @@ def resolve(
     else:
         mtu = min(f.mtu for f in lans.values()) if s.hosts and lans else host_mtu
     net = net.model_copy(update={"mtu": mtu})
+    k8s = s.kubernetes or k8s_default
+    if s.gvisor:
+        check_gvisor_kubernetes(k8s)
     spec = model.Spec(
-        kubernetes=s.kubernetes or k8s_default,
+        kubernetes=k8s,
         cni=s.cni,
-        datapath=s.datapath or ("veth" if s.gvisor else "auto"),
+        # auto too: on a kernel with netkit it would pick the one gVisor has no network under
+        datapath="veth" if s.gvisor else s.datapath or "auto",
         datapath_resolved=existing.spec.datapath_resolved if existing else None,
         gvisor=s.gvisor,
         network=net,

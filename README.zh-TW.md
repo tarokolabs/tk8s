@@ -381,7 +381,7 @@ tkctl version
 - `connect cluster` 把兩個以上的叢集接成 Cilium Cluster Mesh，`disconnect cluster` 斷開一對（見「聯邦」）；兩邊要同一種形態（同為單主機、或同為多主機且同驅動；bridge 還要同一組主機）、Cilium 差不超過一個 minor，這版之前建的叢集要重建才能接。
 - 資源名稱單複數都可以：`get cluster` 等同 `get clusters`，`delete nodes` 等同 `delete node`。
 - `--preset lab|ha` 是拓樸縮寫，`[plan]` 會印出展開的旗標；不能跟 `--control-planes`、`--workers`、`--apiserver-lb`、`--routers`、`--no-join`、`-f` 混用。`ha` = `--control-planes 3 --workers 3 --apiserver-lb bgp --routers 2`，`lab` = 預設的 `--control-planes 1 --workers 2 --apiserver-lb proxy --routers 1`。
-- `--gvisor` 需要 veth datapath，會自動選；明確指定 `--datapath netkit` 加 `--gvisor` 會被拒絕。
+- `--gvisor` 需要 veth datapath，會自動選（`--datapath auto` 也一樣）；明確指定 `--datapath netkit` 加 `--gvisor` 會被拒絕。需要 Kubernetes 1.37 以上：1.36 的 CRI-O 跑不了 gVisor。
 - `--memory` 接受 `4G`、`4096M`，`4Gi` 不行。
 - 節點的 capacity 就是它的 `cpu`／`memory`，allocatable 是再扣掉 kubeReserved（cpu 500m、memory 512Mi）與 evictionHard（memory 500Mi）：2 核 4G 的節點是 1500m／3084Mi，和一台同規格的 VM 跑 kubeadm 一樣。記憶體至少 2G，任一節點不能超過主機的核數或記憶體（preflight 會拒絕）。`verify` 的 `node sizes` 檢查這些數字。這版之前建的叢集仍回報整台主機，`verify` 對它們印 SKIP；要改過來就重建。
 - 每個叢集的 kubeconfig 以叢集命名（cluster `<名稱>`、user `<名稱>-admin`、context `<名稱>`），`use cluster` 把它合進 `~/.kube/config` 並切成目前的 context，其他叢集的項目留著，之後用 `kubectl config use-context <名稱>` 切換；`delete cluster` 會把自己的項目拿掉。`~/.kube/config` 裡不是 kubeconfig 的內容 tkctl 不會動。

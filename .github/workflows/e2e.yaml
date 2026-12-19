@@ -140,8 +140,8 @@ jobs:
           printf '0.0.0.0 %s # tk8s-offline\n' quay.io registry.k8s.io docker.io registry-1.docker.io ghcr.io raw.githubusercontent.com objects.githubusercontent.com dl.k8s.io storage.googleapis.com helm.cilium.io | sudo tee -a /etc/hosts
       - name: Create a cluster (offline)
         env:
-          # auto is netkit on the runner's kernel, and a gVisor sandbox has no network under netkit
-          DATAPATH: ${{ matrix.gvisor && 'veth' || inputs.datapath || 'auto' }}
+          # gVisor: auto must come out as veth (netkit, the runner's auto, gives a sandbox no network)
+          DATAPATH: ${{ matrix.gvisor && 'auto' || inputs.datapath || 'auto' }}
           TK_OFFLINE: "1"
         run: time tkctl create cluster ci --workers 1 --k8s "${{ matrix.k8s }}" --datapath "$DATAPATH" --apiserver-lb "${{ matrix.ha }}" --routers "${{ matrix.routers || 1 }}" ${{ matrix.gvisor && '--gvisor' || '' }}
       - name: Verify
