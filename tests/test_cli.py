@@ -810,23 +810,75 @@ def test_preset_cannot_be_bypassed_by_an_abbreviated_or_glued_flag(
 # ---- --hosts and --ip-range
 
 
-def test_hosts_flag_expands_to_spec_hosts_and_range() -> None:
-    from tk8s.args import UsageError, parse_hosts_flag
+def register(data_dir: Path, *hosts: str, ranges: str = "") -> None:
+    """hosts.yaml as tkctl add host and add iprange write it; each host is name=ssh."""
+    from tk8s import model
 
-    hosts = parse_hosts_flag("a=local,b=tux@h:2222,pve-c")
-    assert [(h.name, h.ssh) for h in hosts] == [
-        ("a", None),
-        ("b", "tux@h:2222"),
-        ("pve-c", "pve-c"),
-    ]
-    assert [(h.name, h.ssh) for h in parse_hosts_flag("local,b=h")] == [("local", None), ("b", "h")]
-    with pytest.raises(UsageError, match="only one host can be local"):
-        parse_hosts_flag("a=local,b=local")
+    reg = model.Registry(
+        hosts=[model.UserHost(name=h.split("=")[0], ssh=h.split("=")[1]) for h in hosts],
+        ip_ranges=ranges.split() if ranges else [],
+    )
+    (data_dir / "hosts.yaml").write_text(model.dumps_registry(reg))
+
+
+def test_multi_host_is_every_registered_host_and_its_addresses_are_allocated(
+    capsys: pytest.CaptureFixture[str], data_dir: Path
+) -> None:
+    register(data_dir, "b=tux@h", "a=local", "c=h3", ranges="192.168.1.64-99")
+    create = ("create", "cluster", "demo", "--workers", "1", "--dry-run")
+    rc, out = run(capsys, *create, "--multi-host")
+    # registration order, not the alphabet; 1 router + shim + 2 nodes + 4 spare + 6
+    assert rc == 0 and "placement: demo-control-plane-1 b, demo-worker-1 a" in out
+    assert "    range: 192.168.1.64-192.168.1.77\n" in out
+    rc, out = run(capsys, *create, "--hosts", "c,b")  # some of them; no operator, so no shim
+    assert rc == 0 and "placement: demo-control-plane-1 c, demo-worker-1 b" in out
+    assert "    range: 192.168.1.64-192.168.1.76\n" in out
+    # the driver reaches the plan without --ip-range, and its pool is exactly six
+    rc, out = run(capsys, *create, "--multi-host", "--network-driver", "bridge")
+    assert rc == 0 and "driver: bridge" in out
+    assert "    range: 192.168.1.64-192.168.1.69\n" in out
+    rc, out = run(capsys, *create, "--multi-host", "--ip-range", "192.168.1.200-220")
+    assert rc == 0 and "    range: 192.168.1.200-192.168.1.220\n" in out
+
+
+def test_allocation_passes_over_other_clusters_and_a_resume_keeps_its_own(
+    capsys: pytest.CaptureFixture[str], data_dir: Path
+) -> None:
+    from tests.fixtures import MULTI_YAML
+    from tk8s import model, registry, verbs
+    from tk8s.paths import Paths
+
+    register(
+        data_dir, "a=local", "b=tux@192.168.1.231", "c=192.168.1.232", ranges="192.168.1.64-120"
+    )
+    (data_dir / "clusters" / "demo").mkdir(parents=True)
+    (data_dir / "clusters" / "demo" / "cluster.yaml").write_text(
+        MULTI_YAML
+    )  # holds .64-.70, .80-.89
+    (data_dir / "clusters" / "broken").mkdir()
+    (data_dir / "clusters" / "broken" / "cluster.yaml").write_text("spec: {network: {range: x}}")
+    rc, out = run(capsys, "create", "cluster", "two", "--multi-host", "--dry-run")
+    assert rc == 0 and "    range: 192.168.1.71-192.168.1.79,192.168.1.90-192.168.1.95\n" in out
+    existing = model.load_text(MULTI_YAML)
+    user = model.UserCluster(
+        metadata=model.Metadata(name="demo"),
+        spec=model.UserSpec(
+            nodes=[model.NodeGroup(role="control-plane")],
+            hosts=[model.UserHost(name="a")],
+            network=model.UserNetwork(),
+        ),
+    )
+    ctx = verbs.make_context(dry_run=True)
+    reg = registry.load(Paths.from_env(verbs.HOME))
+    again = verbs.with_range(ctx, user, reg, existing, None)
+    assert again.spec.network is not None
+    assert again.spec.network.range == existing.spec.network.range
 
 
 def test_dry_run_multi_host_prints_hosts_placement_and_remote_files(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], data_dir: Path
 ) -> None:
+    register(data_dir, "a=local", "b=tux@192.168.1.231", "c=192.168.1.232")
     rc, out = run(
         capsys,
         "create",
@@ -835,7 +887,7 @@ def test_dry_run_multi_host_prints_hosts_placement_and_remote_files(
         "--control-planes",
         "3",
         "--hosts",
-        "a=local,b=tux@192.168.1.231,c=192.168.1.232",
+        "a,b,c",
         "--ip-range",
         "192.168.1.64-70,192.168.1.80-89",
         "--dry-run",
@@ -857,8 +909,9 @@ def test_dry_run_multi_host_prints_hosts_placement_and_remote_files(
 
 
 def test_dry_run_warns_when_one_host_holds_most_control_planes(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], data_dir: Path
 ) -> None:
+    register(data_dir, "a=local", "b=h")
     rc, out = run(
         capsys,
         "create",
@@ -866,7 +919,7 @@ def test_dry_run_warns_when_one_host_holds_most_control_planes(
         "--control-planes",
         "3",
         "--hosts",
-        "a=local,b=h",
+        "a,b",
         "--ip-range",
         "192.168.1.64-192.168.1.95",
         "--dry-run",
@@ -878,16 +931,20 @@ def test_dry_run_warns_when_one_host_holds_most_control_planes(
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        (["--ip-range", "192.168.1.64-192.168.1.95"], "--ip-range needs --hosts"),
-        (["--hosts", "a,b"], "--hosts needs --ip-range A-B"),
+        (["--ip-range", "192.168.1.64-192.168.1.95"], "--ip-range needs --multi-host or --hosts"),
+        (["--hosts", "a,b"], "no LAN addresses are registered for clusters; tkctl add iprange"),
+        (["--hosts", "a,b", "--multi-host"], "give one"),
+        (["--hosts", ","], "--hosts needs at least one registered host"),
+        (["--multi-host", "-f", "c.yaml"], "-f cannot be combined with"),
         (["--hosts", "a,b", "--ip-range", "x", "-f", "c.yaml"], "-f cannot be combined with"),
-        (["--hosts", "A=h", "--ip-range", "x"], "invalid host name 'A'"),
-        (["--hosts", "a,192.168.1.2", "--ip-range", "x"], "invalid host name '192.168.1.2'"),
+        (["--hosts", "a,d"], "host d is not registered (registered: a, b); tkctl add host d"),
+        (["--hosts", "a,c=tux@h"], "register it once: tkctl add host c tux@h"),
     ],
 )
 def test_hosts_flag_mistakes_are_usage_errors(
-    capsys: pytest.CaptureFixture[str], argv: list[str], message: str
+    capsys: pytest.CaptureFixture[str], data_dir: Path, argv: list[str], message: str
 ) -> None:
+    register(data_dir, "a=local", "b=h")
     rc, out = run(capsys, "create", "cluster", *argv, "--dry-run")
     assert rc == 1 and message in out
 
@@ -907,9 +964,10 @@ def test_delete_cluster_on_a_copy_host_refuses_and_keeps_everything(
 
 
 def test_a_malformed_ip_range_is_a_usage_error_not_a_traceback(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], data_dir: Path
 ) -> None:
-    argv = ["--hosts", "a=local,b=h", "--ip-range", "192.168.1.70-79,x", "--dry-run"]
+    register(data_dir, "a=local", "b=h")
+    argv = ["--hosts", "a,b", "--ip-range", "192.168.1.70-79,x", "--dry-run"]
     rc, out = run(capsys, "create", "cluster", *argv)
     assert rc == 1 and "invalid --ip-range '192.168.1.70-79,x'" in out
     assert "Traceback" not in out
@@ -1011,7 +1069,7 @@ def test_driver_flag_needs_hosts_and_reaches_the_plan(
     capsys: pytest.CaptureFixture[str], data_dir: Path
 ) -> None:
     rc, out = run(capsys, "create", "cluster", "demo", "--network-driver", "bridge", "--dry-run")
-    assert rc == 1 and "--network-driver needs --hosts" in out
+    assert rc == 1 and "--network-driver needs --multi-host or --hosts" in out
     rc, out = run(capsys, "create", "cluster", "demo", "--network-driver", "ipvlan", "--dry-run")
     assert rc != 0 and "invalid choice" in out
     rc, out = run(capsys, "--help")

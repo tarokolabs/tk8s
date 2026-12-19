@@ -4,14 +4,19 @@ module that owns it, print the closing lines."""
 import argparse
 import math
 import os
+import re
+from collections.abc import Sequence
+from ipaddress import IPv4Address
 from pathlib import Path
 
-from . import delete, hosts, images, lifecycle, model, verify, versions
+from . import delete, hosts, images, lifecycle, model, registry, verify, versions
 from .apiretry import Backoff
 from .args import (
     FILE_FLAGS,
     UsageError,
     apply_preset,
+    check_host_flags,
+    host_names,
     normalize_memory,
     user_cluster_from_file,
     user_cluster_from_flags,
@@ -20,7 +25,14 @@ from .args import (
     validate_node_name,
 )
 from .create import DRY_RUN_PHASES, PHASES
-from .create.plan import load_existing, parse_range, resolve, used_indices, used_indices_on
+from .create.plan import (
+    PlanError,
+    load_existing,
+    parse_range,
+    resolve,
+    used_indices,
+    used_indices_on,
+)
 from .host import DryRunHost, Host
 from .mesh import ops as mesh
 from .node import add as node_add
@@ -45,6 +57,37 @@ def resume_hint(failed_at: str | None, *, dry_run: bool, interrupted: bool = Fal
     return f"{where}; rerun the same command to resume from there (finished phases are skipped)"
 
 
+def with_range(
+    ctx: Context,
+    user: model.UserCluster,
+    reg: model.Registry,
+    existing: model.Cluster | None,
+    lans: dict[str, hosts.LanFacts] | None,
+) -> model.UserCluster:
+    """The cluster's LAN addresses, from the registered ranges. A resume keeps the ones it has:
+    its own containers may already answer for them. `lans` is None in a dry run, which asks
+    neither the LAN nor the other hosts."""
+    spec = user.spec
+    assert spec.hosts is not None and spec.network is not None
+    if existing is not None and existing.spec.network.range is not None:
+        rng = existing.spec.network.range
+    else:
+        name = user.metadata.name
+        used = {ip for p in registry.ranges_held(ctx.paths, but=name).values() for ip in p}
+
+        def busy(ips: Sequence[IPv4Address]) -> list[tuple[str, str]]:
+            first = spec.hosts[0].name if spec.hosts else ""
+            return hosts.in_use(ctx.hosts[first], lans[first].iface, ips) if lans else []
+
+        if lans is not None:
+            for remote in ctx.hosts.values():
+                if remote is not ctx.host:
+                    used |= registry.addresses_on(remote, ctx.paths, but=name)
+        rng = registry.take_addresses(reg, spec, used, busy, ctx.say)
+    network = spec.network.model_copy(update={"range": rng})
+    return user.model_copy(update={"spec": spec.model_copy(update={"network": network})})
+
+
 def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
     if a.list_phases:
         print("\n".join(tree(PHASES)))
@@ -55,7 +98,15 @@ def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
         a.datapath = "veth"
     topo = any(x.partition("=")[0] in FILE_FLAGS for x in raw)  # --workers 3, --workers=3
     preset = apply_preset(a, raw)
-    user = user_cluster_from_file(a, topo) if a.file else user_cluster_from_flags(a)
+    reg = model.Registry()
+    if a.file:
+        user = user_cluster_from_file(a, topo)
+    elif check_host_flags(a):
+        names = host_names(a)
+        reg = registry.load(Paths.from_env(HOME))
+        user = user_cluster_from_flags(a, registry.select(reg, names))
+    else:
+        user = user_cluster_from_flags(a)
     ctx = make_context(dry_run=a.dry_run, verbose=a.verbose, preset=preset, api_retry=True)
     name = user.metadata.name
     existing = load_existing(ctx.paths, name)
@@ -69,21 +120,25 @@ def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
     if existing is not None and existing.status is not None and existing.status.phase == "Ready":
         raise UsageError(f"cluster {name} already exists; delete it first or pick another name")
     lans, operator = None, None
-    if user.spec.hosts is not None:
-        ctx.hosts = hosts.build(
-            ctx.host, user.spec.hosts, say=print, quiet=not a.verbose, dry_run=a.dry_run
-        )
-        if a.dry_run:
-            assert user.spec.network is not None and user.spec.network.range is not None
-            lan = hosts.dry_run_lan(parse_range(user.spec.network.range)[0])
-            lans = {h.name: lan for h in user.spec.hosts}
-            operator = "dry-run"
-        else:
+    chosen = user.spec.hosts
+    if chosen is not None:
+        ctx.hosts = hosts.build(ctx.host, chosen, say=print, quiet=not a.verbose, dry_run=a.dry_run)
+        net = user.spec.network
+        wants_range = not a.file and net is not None and net.range is None
+        if not a.dry_run:
             lans = {}
-            for h in user.spec.hosts:
+            for h in chosen:
                 hosts.check_reachable(ctx.hosts[h.name], h.name)
                 lans[h.name] = hosts.lan_facts(ctx.hosts[h.name], h.name)
             operator = hosts.local_hostname(ctx.host)
+        if wants_range:
+            user = with_range(ctx, user, reg, existing, lans)
+        if a.dry_run:
+            if user.spec.network is None or user.spec.network.range is None:
+                raise PlanError("spec.hosts needs spec.network.range (and the other way round)")
+            lan = hosts.dry_run_lan(parse_range(user.spec.network.range)[0])
+            lans = {h.name: lan for h in chosen}
+            operator = "dry-run"
     # the MTU netavark gives the cluster's bridge, which the router has to be told (#124); a
     # resume keeps the one in cluster.yaml, and dry-run asks the host nothing
     asks = existing is None and not a.dry_run and user.spec.hosts is None
@@ -139,6 +194,30 @@ def cmd_create(a: argparse.Namespace, raw: list[str]) -> int:
     print(f"  kubeconfig: {ctx.state_dir}/kubeconfig   (tkctl use cluster {c.name})")
     print(f"  units:      /etc/containers/systemd/{c.name}/   target: {c.name}.target")
     print(f"  describe:   tkctl describe cluster {c.name}")
+    return 0
+
+
+# ---- the registry: hosts and ipranges
+
+
+def cmd_registry(verb: str, noun: str, a: argparse.Namespace) -> int:
+    ctx = make_context(verbose=a.verbose)
+    if verb == "get":
+        registry.list_hosts(ctx) if noun == "hosts" else registry.list_ip_ranges(ctx)
+    elif noun == "host":
+        if verb == "add" and a.name and a.target:
+            registry.add_host(ctx, a.name, a.target)
+        elif verb == "delete" and a.name:
+            registry.delete_host(ctx, a.name)
+        else:
+            tail = " local|[user@]host[:port]" if verb == "add" else ""
+            raise UsageError(f"usage: tkctl {verb} host NAME{tail}")
+    else:
+        if not a.range:
+            raise UsageError(f"usage: tkctl {verb} iprange A-B[,C-D]")
+        if not re.fullmatch(model.RANGE, a.range):
+            raise UsageError(f"invalid iprange '{a.range}': A-B[,C-D], e.g. 192.168.1.64-79")
+        (registry.add_ip_range if verb == "add" else registry.delete_ip_range)(ctx, a.range)
     return 0
 
 

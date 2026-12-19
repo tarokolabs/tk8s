@@ -15,6 +15,7 @@ from .datatree import PreflightError
 from .host import HostError
 from .hosts import HostsError
 from .phases import PhaseFailed, tk8s_version
+from .registry import RegistryError
 from .verbs import (
     HOME,
     cmd_add_node,
@@ -27,11 +28,12 @@ from .verbs import (
     cmd_get_clusters,
     cmd_images,
     cmd_join_node,
+    cmd_registry,
     cmd_verify,
 )
 
 USAGE = """\
-tkctl: create and manage tk8s Kubernetes clusters on one podman host or several (--hosts).
+tkctl: create and manage tk8s Kubernetes clusters on one podman host or several (--multi-host).
 
 Usage:
   tkctl [-v] <verb> <noun> ...   (-v, --verbose: also print each `$ command`; goes anywhere)
@@ -52,6 +54,15 @@ Usage:
                          [--no-join]
   tkctl delete node CLUSTER NODE [--yes] [--phase P] [--list-phases]
   tkctl join node CLUSTER NODE
+  tkctl add host NAME local|[USER@]HOST[:PORT]
+                         (register a host for multi-host clusters, checked over ssh; `local` is
+                         this host. Existing clusters do not change)
+  tkctl get hosts
+  tkctl delete host NAME
+  tkctl add iprange A-B[,C-D]
+                         (register addresses on the hosts' LAN that multi-host clusters may take)
+  tkctl get ipranges
+  tkctl delete iprange A-B[,C-D]
   tkctl pull images [--k8s VERSION] [--refresh]
                          (--refresh: pull the node image again even when its tag is present)
   tkctl get images [--k8s VERSION]
@@ -80,11 +91,11 @@ Create flags:
                          planes announce to the router over BGP, ECMP and BFD)
   --routers N            router containers: 1 (default) or 2 (VRRP between them, the nodes'
                          gateway .253 floats; stop one with systemctl stop NAME-router-1.service)
-  --hosts LIST           spread the nodes over several hosts on one LAN (macvlan, or
-                         --network-driver bridge): a comma list of [name=][user@]host[:port];
-                         `local` (or name=local) is this host. Control planes, workers and
-                         routers go round-robin; needs --ip-range
-  --ip-range POOL        addresses reserved for the cluster on the hosts' LAN: A-B segments,
+  --multi-host           spread the nodes over every registered host (tkctl add host), all on
+                         one LAN; control planes, workers and routers go round-robin. The
+                         cluster's addresses come from the registered ones (tkctl add iprange)
+  --hosts A,B            the same over these registered hosts only, in this order
+  --ip-range POOL        give a multi-host cluster these LAN addresses instead: A-B segments,
                          comma-separated, the end may be a last octet (192.168.1.64-70,
                          192.168.1.80-89); router, nodes, the operator's shim, the 6th from
                          the end for Cluster Mesh, the last 5 as the LoadBalancer pool (one
@@ -143,15 +154,15 @@ NOUNS = {
     "create": {"cluster"},
     "verify": {"cluster"},
     "pull": {"images"},
-    "get": {"clusters", "images"},
-    "delete": {"cluster", "node", "images"},
+    "get": {"clusters", "images", "hosts", "ipranges"},
+    "delete": {"cluster", "node", "images", "host", "iprange"},
     "describe": {"cluster"},
     "stop": {"cluster"},
     "start": {"cluster"},
     "use": {"cluster"},
     "connect": {"cluster"},
     "disconnect": {"cluster"},
-    "add": {"node"},
+    "add": {"node", "host", "iprange"},
     "join": {"node"},
 }
 
@@ -213,8 +224,11 @@ def build_parser() -> argparse.ArgumentParser:
         if verb == "delete":
             p.add_argument("--yes", action="store_true")
         if verb == "get":
-            nouns.add_parser("clusters", add_help=False)
+            for noun in ("clusters", "hosts", "ipranges"):
+                nouns.add_parser(noun, add_help=False)
         if verb == "delete":
+            nouns.add_parser("host", add_help=False).add_argument("name", nargs="?")
+            nouns.add_parser("iprange", add_help=False).add_argument("range", nargs="?")
             dc = nouns.add_parser("cluster", add_help=False)
             dc.add_argument("name", nargs="?")
             dc.add_argument("--yes", action="store_true")
@@ -226,11 +240,12 @@ def build_parser() -> argparse.ArgumentParser:
             dn.add_argument("--yes", action="store_true")
             dn.add_argument("--phase")
             dn.add_argument("--list-phases", action="store_true")
-    an = (
-        sub.add_parser("add", add_help=False)
-        .add_subparsers(dest="noun")
-        .add_parser("node", add_help=False)
-    )
+    add = sub.add_parser("add", add_help=False).add_subparsers(dest="noun")
+    ah = add.add_parser("host", add_help=False)
+    ah.add_argument("name", nargs="?")
+    ah.add_argument("target", nargs="?")
+    add.add_parser("iprange", add_help=False).add_argument("range", nargs="?")
+    an = add.add_parser("node", add_help=False)
     an.add_argument("cluster", nargs="?")
     an.add_argument("--role")
     an.add_argument("--cpu", type=int)
@@ -295,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         images.ImagesError,
         HostError,
         HostsError,
+        RegistryError,
         PreflightError,
         verify.VerifyError,
         lifecycle.ClusterError,
@@ -402,6 +418,8 @@ def _main(args: list[str]) -> int:
         return cmd_connect(a)
     if a.verb == "disconnect" and a.noun == "cluster":
         return cmd_disconnect(a)
+    if a.noun in ("host", "hosts", "iprange", "ipranges"):
+        return cmd_registry(a.verb, a.noun, a)
     if a.noun == "images":
         return cmd_images(a.verb, a)
     raise UsageError(f"unknown command '{' '.join(args[:2])}' (see tkctl --help)")

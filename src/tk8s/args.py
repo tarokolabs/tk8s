@@ -24,6 +24,7 @@ FILE_FLAGS = (
     "--memory",
     "--apiserver-lb",
     "--routers",
+    "--multi-host",
     "--hosts",
     "--ip-range",
     "--network-driver",
@@ -69,28 +70,36 @@ def apply_preset(a: argparse.Namespace, raw: list[str]) -> str | None:
     return preset_line(a.preset)
 
 
-def parse_hosts_flag(text: str) -> list[model.UserHost]:
-    """--hosts a=local,b=tux@h:2222,c: each item [name=][user@]host[:port]; without name= the
-    host is the name (so it has to look like one). `local` is this host (the operator)."""
-    out: list[model.UserHost] = []
-    for item in text.split(","):
-        item = item.strip()
-        if not item:
-            continue
-        name, _, ssh = item.partition("=")
-        if not ssh:
-            name, ssh = item, item
-        if not re.fullmatch(model.HOST_NAME, name):
+def host_names(a: argparse.Namespace) -> list[str] | None:
+    """--hosts a,b: names registered with tkctl add host; None is --multi-host, all of them."""
+    if a.hosts is None:
+        return None
+    names = [x.strip() for x in a.hosts.split(",") if x.strip()]
+    if not names:
+        raise UsageError("--hosts needs at least one registered host (tkctl get hosts)")
+    for n in names:
+        if "=" in n or "@" in n:
+            name, _, ssh = n.rpartition("=")
             raise UsageError(
-                f"invalid host name '{name}': use lowercase letters, digits and '-', start "
-                "with a letter (write name=user@host to name a host)"
+                f"--hosts takes registered names, not '{n}'; register it once: "
+                f"tkctl add host {name or 'NAME'} {ssh}"
             )
-        out.append(model.UserHost(name=name, ssh=ssh))  # "local" becomes ssh None in the model
-    if not out:
-        raise UsageError("--hosts needs at least one host")
-    if sum(1 for h in out if h.ssh is None) > 1:
-        raise UsageError("only one host can be local (the one tkctl runs on)")
-    return out
+    return names
+
+
+def check_host_flags(a: argparse.Namespace) -> bool:
+    """Whether the cluster is a multi-host one, and no flag that only means something there."""
+    if a.multi_host and a.hosts is not None:
+        raise UsageError("--multi-host is every registered host, --hosts some of them; give one")
+    multi = a.multi_host or a.hosts is not None
+    if a.ip_range and not multi:
+        raise UsageError("--ip-range needs --multi-host or --hosts")
+    if a.network_driver and not multi:
+        raise UsageError(
+            "--network-driver needs --multi-host or --hosts (it picks how the nodes sit on the "
+            "hosts' LAN)"
+        )
+    return bool(multi)
 
 
 def validate_name(name: str) -> str:
@@ -139,6 +148,7 @@ def add_create_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--kubeadm-config", dest="kubeadm_config")
     p.add_argument("--apiserver-lb", choices=["proxy", "bgp"])
     p.add_argument("--routers", type=int, choices=[1, 2], default=1)
+    p.add_argument("--multi-host", action="store_true")
     p.add_argument("--hosts")
     p.add_argument("--ip-range", dest="ip_range")
     p.add_argument("--network-driver", choices=["macvlan", "bridge"])
@@ -173,8 +183,12 @@ def kubeadm_config_flag(a: argparse.Namespace) -> model.KubeadmConfig | None:
         raise UsageError(f"--kubeadm-config: {err}") from err
 
 
-def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
-    """argparse-level checks only; what a -f file and the flags share is plan.validate's."""
+def user_cluster_from_flags(
+    a: argparse.Namespace, hosts: list[model.UserHost] | None = None
+) -> model.UserCluster:
+    """argparse-level checks only; what a -f file and the flags share is plan.validate's. `hosts`
+    are the registered ones --multi-host or --hosts chose; without --ip-range the caller fills
+    the range in."""
     if a.control_planes < 1:
         raise UsageError("--control-planes must be a positive integer")
     if a.no_join and a.control_planes == 1:
@@ -197,15 +211,6 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
         )
     if a.workers:
         groups.append(model.NodeGroup(role="worker", count=a.workers, cpu=a.cpu, memory=memory))
-    if a.ip_range and not a.hosts:
-        raise UsageError("--ip-range needs --hosts")
-    if a.hosts and not a.ip_range:
-        raise UsageError("--hosts needs --ip-range A-B (addresses reserved on the hosts' LAN)")
-    if a.network_driver and not a.hosts:
-        raise UsageError(
-            "--network-driver needs --hosts (it picks how the nodes sit on the hosts' LAN)"
-        )
-    hosts = parse_hosts_flag(a.hosts) if a.hosts else None
     if a.ip_range and not re.fullmatch(model.RANGE, a.ip_range):
         raise UsageError(
             f"invalid --ip-range '{a.ip_range}': comma-separated A-B segments (or single "
@@ -218,7 +223,7 @@ def user_cluster_from_flags(a: argparse.Namespace) -> model.UserCluster:
             range=a.ip_range,
             driver=a.network_driver,
         )
-        if a.apiserver_lb or a.routers == 2 or a.ip_range
+        if a.apiserver_lb or a.routers == 2 or hosts
         else None
     )
     spec = model.UserSpec(

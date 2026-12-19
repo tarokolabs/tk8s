@@ -371,7 +371,8 @@ def check_addresses_free(ctx: Context) -> None:
     if taken:
         listed = ", ".join(f"{ip} ({mac})" for ip, mac in taken)
         raise PreflightError(
-            f"addresses in use on the LAN: {listed}; pick another --ip-range or free them"
+            f"addresses in use on the LAN: {listed}; free them, or give the cluster other "
+            "addresses (--ip-range, spec.network.range)"
         )
 
 
