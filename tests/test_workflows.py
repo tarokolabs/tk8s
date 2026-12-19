@@ -76,3 +76,10 @@ def test_e2e_runs_proxy_on_both_versions_and_bgp_on_the_default() -> None:
     assert "k8s: ${{ needs.versions.outputs.default }}" in E2E
     assert '--apiserver-lb "${{ matrix.ha }}"' in E2E
     assert "default=$d" in E2E
+
+
+def test_e2e_runs_gvisor_pods_from_a_release_cached_before_the_hosts_are_blocked() -> None:
+    """A gVisor bump that CRI-O cannot run went unnoticed for two months without this job."""
+    assert "gvisor: true" in E2E and "matrix.gvisor && '--gvisor' || ''" in E2E
+    assert "matrix.gvisor && 'veth'" in E2E
+    assert line_of(E2E, "/opt/taroko/cache/gvisor-$v.tar.zstd") < line_of(E2E, "tk8s-offline")
