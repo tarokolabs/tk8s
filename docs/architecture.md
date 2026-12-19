@@ -139,7 +139,9 @@ tkctl 渲染的是 `tkctl.boot`；VyOS 開機前的 `vyos-preconfig-bootup.scrip
 
 ## 多主機
 
-`spec.hosts`（旗標 `--hosts`）存在的叢集把節點容器與 router 分散到多台主機上。叢集本身不變：同樣的 node image、Quadlet、kubeadm、Cilium、VyOS；變的是「每個容器在哪台主機」和「節點怎麼接上網路」。
+`spec.hosts`（旗標 `--multi-host` 或 `--hosts`）存在的叢集把節點容器與 router 分散到多台主機上。叢集本身不變：同樣的 node image、Quadlet、kubeadm、Cilium、VyOS；變的是「每個容器在哪台主機」和「節點怎麼接上網路」。
+
+**主機與位址的登記（`registry.py`）。** `tkctl add host`／`add iprange` 寫進操作台的 `hosts.yaml`（`model.Registry`，主機照登記順序，因為放置與 bridge 的網段跟著順序走）。它只在 `create` 解析旗標時用到：`select` 展開成 `spec.hosts`，`take_addresses` 切出 `spec.network.range`（跳過各主機上所有 `cluster.yaml` 佔用的與 LAN 上會回應的），之後的流程只看 `cluster.yaml`。resume 沿用 `cluster.yaml` 裡的位址，不重新分配。
 
 **操作台與 ssh。** 跑 `tkctl` 的機器是操作台：`cluster.yaml` 正本、kubeconfig、`logs/`、`.certificate-key` 在它上面，`kubectl` 與 `cilium` CLI 在它上面跑。對其他主機的每一道指令都是一次 `ssh`（`host.py` 的 `SshHost`，跟本機的 `Host` 同一組方法：`run` 是 `ssh <目標> '<指令>'`，`write` 是 `install -D -m <mode> /dev/stdin <路徑>` 從 stdin 餵內容，`read` 是 `cat`），印出來的 `$` 行就是可以貼回終端的 ssh 形式。ssh 固定 `BatchMode=yes`（host key 未信任或金鑰被拒立刻以 255 失敗，不掛住）與 `ControlMaster=auto`／`ControlPersist=60`（一次 create 對一台主機要跑上百道指令，共用一條連線），socket 放 `$XDG_RUNTIME_DIR/tk8s/`（沒有就暫存目錄下的 `tk8s-<uid>`，必須是自己擁有、別人進不去的真目錄）。`Context.hosts` 是名稱到 Host 的對照，`ctx.host_for(容器名)` 回它所在的主機；對容器做事的程式碼（`podman.exec_`、unit、`systemctl start`）用它，對主機本身做事的 phase（preflight、images、cni-plugins、nodes/up、delete 的大半）對每台各跑一次（`ctx.on(host)`）。叢集跑起來後不依賴操作台：每台主機的 target 重開機自己起來；操作台掛了，把 `clusters/<名稱>/` 搬到別台一樣能管。操作台必須在同一個 L2（preflight 檢查），不能是 macOS。
 

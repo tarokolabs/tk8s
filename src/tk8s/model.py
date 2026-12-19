@@ -197,6 +197,15 @@ class UserSpec(Strict):
         return check_kubeadm_config(v)
 
 
+class Registry(Strict):
+    """<data dir>/hosts.yaml on the operator: the hosts multi-host clusters are created on, in the
+    order they were added (placement and driver bridge's subnets follow it), and the LAN addresses
+    clusters may take. create copies what it uses into cluster.yaml, which alone counts after."""
+
+    hosts: list[UserHost] = []
+    ip_ranges: list[str] = []
+
+
 class Metadata(Strict):
     name: str = Field(pattern=CLUSTER_NAME)
 
@@ -594,6 +603,16 @@ def load(path: Path) -> Cluster:
     return load_text(path.read_text(), str(path))
 
 
+def load_registry(path: Path) -> Registry:
+    """No file is an empty registry."""
+    if not path.exists():
+        return Registry()
+    try:
+        return Registry.model_validate(_parse(path.read_text(), str(path)) or {})
+    except ValidationError as err:
+        raise ClusterFileError(_first_error(str(path), err)) from err
+
+
 # ---- YAML out
 
 
@@ -619,6 +638,13 @@ def dumps(cluster: Cluster) -> str:
     return yaml.dump(data, Dumper=_Dumper, sort_keys=False, default_flow_style=False)
 
 
+def dumps_registry(reg: Registry) -> str:
+    data = reg.model_dump(mode="json")
+    for h in data["hosts"]:
+        h["ssh"] = h["ssh"] or "local"  # say it, rather than a bare null
+    return yaml.dump(data, Dumper=_Dumper, sort_keys=False, default_flow_style=False)
+
+
 def peek(path: Path) -> tuple[int | None, str | None]:
     """(spec.network.index, spec.kubernetes) of any cluster.yaml on the host, however old or
     broken: subnet allocation and store pruning must not be blocked by another cluster's file."""
@@ -641,3 +667,18 @@ def peek_text(text: str) -> tuple[int | None, str | None]:
     index = net.get("index") if isinstance(net, dict) else None
     k8s = spec.get("kubernetes")
     return (index if isinstance(index, int) else None, str(k8s) if k8s is not None else None)
+
+
+def peek_multi_text(text: str) -> tuple[str | None, list[str]]:
+    """(spec.network.range, the host names) of any cluster.yaml, as tolerant as peek()."""
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None, []
+    spec = raw.get("spec") if isinstance(raw, dict) else None
+    if not isinstance(spec, dict):
+        return None, []
+    net, hosts = spec.get("network"), spec.get("hosts")
+    rng = net.get("range") if isinstance(net, dict) else None
+    names = [h["name"] for h in hosts or [] if isinstance(h, dict) and "name" in h]
+    return (rng if isinstance(rng, str) else None, [str(n) for n in names])

@@ -493,7 +493,9 @@ def test_resume_with_different_lan_facts_or_hosts_is_refused() -> None:
     hosts = [*(u.spec.hosts or [])[:2], model.UserHost(name="d", ssh="192.168.1.233")]
     moved = u.model_copy(update={"spec": u.spec.model_copy(update={"hosts": hosts})})
     lans = {**MULTI_LANS, "d": MULTI_LANS["c"]}
-    with pytest.raises(PlanError, match="is being created on hosts a, b, c; rerun with the same"):
+    with pytest.raises(
+        PlanError, match="is being created on hosts a, b, c; rerun with --hosts a,b,c"
+    ):
         resolved(moved, existing=existing, lans=lans, operator="op")
     fewer = u.model_copy(update={"spec": u.spec.model_copy(update={"nodes": u.spec.nodes[:1]})})
     with pytest.raises(PlanError, match="is being created with another placement"):
