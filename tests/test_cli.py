@@ -231,9 +231,9 @@ def test_file_input(capsys: pytest.CaptureFixture[str], data_dir: Path) -> None:
     rc, out = run(capsys, "create", "cluster", "-f", str(data_dir / "missing.yaml"), "--dry-run")
     assert rc == 1 and "file not found" in out
     rc, out = run(
-        capsys, "create", "cluster", "-f", str(f), "--k8s", "1.36.6", "--gvisor", "--dry-run"
+        capsys, "create", "cluster", "-f", str(f), "--k8s", "1.37.2", "--gvisor", "--dry-run"
     )
-    assert 'kubernetes: "1.36.6"' in out and "gvisor: true" in out and "datapath: veth" in out
+    assert 'kubernetes: "1.37.2"' in out and "gvisor: true" in out and "datapath: veth" in out
 
 
 def test_phase_flags(capsys: pytest.CaptureFixture[str]) -> None:

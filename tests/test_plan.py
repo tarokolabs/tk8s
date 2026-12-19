@@ -148,9 +148,22 @@ def test_invalid_input_is_refused_with_the_old_message(body: str, message: str) 
         validate(user(f"metadata: {{name: bad}}\nspec:\n{body}\n"))
 
 
-def test_gvisor_without_datapath_resolves_to_veth() -> None:
-    c = res(user("metadata: {name: gv}\nspec:\n  gvisor: true\n  nodes: [{role: control-plane}]\n"))
+@pytest.mark.parametrize("datapath", ["", "  datapath: auto\n", "  datapath: veth\n"])
+def test_gvisor_resolves_to_veth(datapath: str) -> None:
+    body = f"  gvisor: true\n{datapath}  nodes: [{{role: control-plane}}]\n"
+    c = res(user(f"metadata: {{name: gv}}\nspec:\n{body}"))
     assert c.spec.datapath == "veth" and c.spec.gvisor
+
+
+def test_gvisor_is_refused_on_a_kubernetes_whose_crio_cannot_run_it() -> None:
+    body = (
+        "metadata: {name: gv}\nspec:\n  kubernetes: %s\n  gvisor: %s\n"
+        "  nodes: [{role: control-plane}]\n"
+    )
+    with pytest.raises(PlanError, match=r"gvisor needs Kubernetes 1\.37 or newer.*1\.36\.8"):
+        res(user(body % ("1.36.8", "true")))
+    assert res(user(body % ("1.36.8", "false"))).spec.kubernetes == "1.36.8"
+    assert res(user(body % ("1.37.4", "true"))).spec.gvisor
 
 
 def test_explicit_memory_and_names_are_kept_lower_cased() -> None:
