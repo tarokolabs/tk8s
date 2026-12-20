@@ -246,7 +246,7 @@ def wanted(ctx: Context, k8s: str) -> list[str]:
             "--set",
             "hubble.ui.enabled=true",
             # the cluster's own values, so a value that renders an extra image lists it here; the
-            # create images phase has the cluster, tkctl pull images has none (the README says
+            # create images phase has the cluster, tkctl pull images has none (the docs say
             # the first create with such a value has to be online)
             *cilium_values.set_args(ctx.cluster.spec.cilium_values if ctx.cluster else None),
             "--dry-run",
