@@ -1,45 +1,59 @@
-# 開發
+# Development
+
+English | [繁體中文](development.zh-TW.md)
 
 ```bash
 git clone https://github.com/tarokolabs/tk8s.git && cd tk8s
-uv sync                       # Python 3.14、相依套件、開發工具（pytest、ruff、mypy）
-uv run pytest -q              # 單元與流程測試，全部在 FakeHost 上，數秒內完成
+uv sync                       # Python 3.14, the dependencies, the development tools (pytest, ruff, mypy)
+uv run pytest -q              # unit and flow tests, all on FakeHost, done in seconds
 uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
 uv run tkctl create cluster --dry-run
 ```
 
-開發者 clone 到任何位置後 `uv sync`，再用 `uv run tkctl …`；`tkctl` 依自身位置找到 repo（樣板、manifest、`versions.yaml`），不需要 source 任何 profile。
+Clone anywhere, run `uv sync`, then use `uv run tkctl …`. `tkctl` finds the repo (templates, manifests, `versions.yaml`) from its own location, and no profile needs sourcing.
 
-## 測試的規矩
+## Rules for tests
 
-- 沒有假的可執行檔、沒有 monkeypatch `subprocess`：測試用 `FakeHost`，它記下每道指令與每個寫入的檔，並回答 `systemctl is-active`、`podman … exists` 這類問題。
-- 每個 phase 有全新、已完成、中斷後接續三種案例。
-- `tests/golden/` 是兩種拓樸的完整 `--dry-run` 輸出，更新時要說明原因（`UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py` 重新產生）。
-- README 有兩份：`README.md`（英文，預設）與 `README.zh-TW.md`（繁體中文），內容要一致，改一份就改另一份。兩份的指令表與 phase 樹都由測試固定：指令表是 `tkctl --help` 的動詞集合，phase 樹是 `--list-phases` 的逐字輸出，且兩份要互相連結。
-- 實際主機的驗證是 `e2e` workflow：每次 push 到 `main` 與每個 tag，在 GitHub runner 上以兩個 K8s 版本各建一個叢集、離線、`verify` 全部通過、節點不下載任何 image。PR 只跑 `ci`（lint 與 pytest）；要在 PR 分支跑 e2e 用 `gh workflow run e2e.yaml --ref <分支>`。
+- No fake executables and no monkeypatching of `subprocess`. Tests use `FakeHost`, which records every command and every file written and answers questions such as `systemctl is-active` and `podman … exists`.
+- Every phase has three cases: fresh, already done, and resumed after an interruption.
+- `tests/golden/` is the complete `--dry-run` output of two topologies. Say why when you update it (`UPDATE_GOLDEN=1 uv run pytest tests/test_golden.py` regenerates it).
+- The `e2e` workflow checks on real hosts: at every push to `main` and every tag, it builds a cluster with each of two Kubernetes versions on a GitHub runner, offline, with everything in `verify` passing and no image downloaded by a node. A PR runs only `ci` (lint and pytest); to run e2e on a PR branch use `gh workflow run e2e.yaml --ref <branch>`.
 
-兩條界線，越過要先討論再接受：`src/tk8s/host.py` 以外出現 `subprocess`（目前唯一的例外是 `phases.py` 查版本的 `git describe`）、樣板裡出現條件或迴圈。模組與函式的長度沒有硬性上限：一個檔或一個函式長到不好讀就拆，長度本身不是理由（`host.py` 三種 host 放一起、`units.render` 一次列完所有檔案，都是刻意的）。
+Two lines are not crossed without discussing it first: `subprocess` outside `src/tk8s/host.py` (the only exception today is the `git describe` in `phases.py` that finds the version), and conditions or loops in templates. There is no hard limit on the length of a module or function: split one when it has become hard to read, not because it is long (three hosts together in `host.py`, and `units.render` listing every file in one go, are deliberate).
 
-## 版本
+## Documentation
 
-`main` 是開發線；穩定版用最新的 [Release](https://github.com/tarokolabs/tk8s/releases) tag（`TK_VERSION=<tag> sh install.sh`）。tag 的格式是 `vYYYY.M.N`。
+English is the primary version, and every page has a Taiwan Traditional Chinese translation next to it, `<page>.zh-TW.md`; change one and change the other. Put new content where a reader would look for it:
 
-支援政策：**最新與次新的 K8s minor**，目前為 1.37.x 與 1.36.x，固定在 `versions.yaml`（K8s patch 與 CRI-O patch 都在那裡）。CI 以這兩個版本各建一個叢集並跑 `tkctl verify cluster`。更舊的版本可以用 `--k8s` 指定：已發布的 tag 直接下載；沒發布的要 `versions.yaml` 的 `crio` 表有那個 minor 才能在本機建置，不在主要支援範圍。
+| Directory | Holds |
+|---|---|
+| `README.md` | requirements, installation, the first cluster, the index of the documentation; keep it around 100 lines |
+| `docs/guides/` | one task per page, as steps |
+| `docs/reference/` | for looking things up: every command, flag, field and path |
+| `docs/explanation/` | why it works the way it does |
 
-`uv` 與 `kubectl` 的版本與 checksum 也在 `versions.yaml`，`install.sh` 照它下載。
+`tests/test_docs.py` pins the rest: every page has its translation, the two link each other and have the same structure of headings and code blocks; links resolve; a translated page links to translated pages; every page is reachable from the README; the command table is the set of verbs in `tkctl --help`; the phase tree is the output of `--list-phases`, word for word.
 
-## 與 v1 的差異
+## Versions
 
-v1 世代（`kto`、`conf/`）的最後版本是 [v2026.9.1](https://github.com/tarokolabs/tk8s/releases/tag/v2026.9.1)，不再維護。v1 叢集不自動轉換：以 v2026.9.1 的工具備份或拆除，重建前先備份 `storage/` 裡的 PVC 資料。
+`main` is the development line; for a stable version use the tag of the latest [Release](https://github.com/tarokolabs/tk8s/releases) (`TK_VERSION=<tag> sh install.sh`). Tags look like `vYYYY.M.N`.
 
-- 沒有 `conf/*.conf`：拓樸用旗標或 `-f`，網段自動分配。
-- 沒有 `kto`、`kls` 這些短命令，也沒有 `tkctl cluster create` 這種名詞在前的寫法。
-- 不需要 source profile，不需要 `bc`、`jq`、`envsubst`、`nc`。
-- 節點由 systemd 管理，主機重新開機後叢集自動啟動；v1 要手動 `kci`。
-- 多 control plane 會真正 join；apiserver 入口是每叢集的 VyOS router，不是 VIP（v1 用 kube-vip）。
-- 不再有 macvlan 外接節點、`tkport` DNAT 註解、`route-add`、`expose`；對外曝露改用 LoadBalancer 或 Gateway。
-- 只支援 systemd 主機，Alpine 不在範圍內；節點只有 CRI-O，不再有 containerd 變體。
+Supported are **the latest Kubernetes minor and the one before it**, today 1.37.x and 1.36.x, pinned in `versions.yaml` together with the patches of Kubernetes and CRI-O. CI builds a cluster with each and runs `tkctl verify cluster`. Older versions can be given with `--k8s`: published tags are downloaded; for an unpublished one the minor has to be in the `crio` table of `versions.yaml` to be built locally, which is outside the main support.
 
-## 更早的世代
+The versions and checksums of `uv` and `kubectl` are in `versions.yaml` too, and `install.sh` downloads accordingly.
 
-本 repo 曾經是 VMware Workstation + Talos Linux 世代（VMTK2024）。該世代的最後狀態保留在 tag [`pre-restructure-2026-07-29`](https://github.com/tarokolabs/tk8s/tree/pre-restructure-2026-07-29)。
+## Differences from v1
+
+The last version of the v1 generation (`kto`, `conf/`) is [v2026.9.1](https://github.com/tarokolabs/tk8s/releases/tag/v2026.9.1), no longer maintained. v1 clusters are not converted: back them up or remove them with the tools of v2026.9.1, and back up the PVC data in `storage/` before recreating.
+
+- No `conf/*.conf`: the topology comes from flags or `-f`, and subnets are allocated automatically.
+- No short commands like `kto` and `kls`, and no noun-first form like `tkctl cluster create`.
+- No profile to source, and no need for `bc`, `jq`, `envsubst` or `nc`.
+- systemd manages the nodes and clusters start after a host reboot; v1 needed a manual `kci`.
+- Several control planes really join; the apiserver entry is the cluster's VyOS router, not a VIP (v1 used kube-vip).
+- No more macvlan nodes outside, `tkport` DNAT annotations, `route-add` or `expose`; use a LoadBalancer or a Gateway to expose something.
+- Only systemd hosts; Alpine is out of scope. Nodes have CRI-O only, with no containerd variant.
+
+## Earlier generations
+
+This repo was once the VMware Workstation + Talos Linux generation (VMTK2024). Its last state is kept at the tag [`pre-restructure-2026-07-29`](https://github.com/tarokolabs/tk8s/tree/pre-restructure-2026-07-29).

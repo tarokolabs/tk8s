@@ -1,12 +1,14 @@
 # 節點 image、router image 與共用 image store
 
+[English](node-image.md) | 繁體中文
+
 ## 節點 image
 
 每個節點容器使用的 image 是 `ghcr.io/tarokolabs/tk8s/node:v<K8s 版本>`，配方在 `images/node/`，以 `docker.io/library/debian:13-slim` 為基底：
 
 - **systemd** 當 PID 1（Podman 看到 `/sbin/init` 自動啟用 systemd 模式），加上 dbus、iptables、nftables、conntrack 這些 kubeadm 與 kubelet 需要的作業系統工具，以及 nano、vim、ping、less、jq、tcpdump、strace。
 - **CRI-O** 來自官方的 static bundle（`storage.googleapis.com/cri-o/artifacts/cri-o.amd64.<版本>.tar.gz`），版本由 `versions.yaml` 的 `crio` 表依 K8s minor 決定，下載後比對 `.sha256sum`。crun、conmon、runc 都在 bundle 裡。
-- **kubeadm、kubelet、kubectl** 來自 `dl.k8s.io/release/v<版本>/bin/linux/amd64/`，各自比對 `.sha256`。kubelet 的 unit 與 kubeadm 的 drop-in 是 kubeadm 文件的標準內容，`--runtime-cgroups` 指向 `crio.service`。節點的 `kubeReserved` 不在 image 裡：tkctl 把 kubelet 的 drop-in 與加上 `--config-dir` 的 systemd drop-in 一起掛進節點（見架構文件的「節點看到的規格」）。
+- **kubeadm、kubelet、kubectl** 來自 `dl.k8s.io/release/v<版本>/bin/linux/amd64/`，各自比對 `.sha256`。kubelet 的 unit 與 kubeadm 的 drop-in 是 kubeadm 文件的標準內容，`--runtime-cgroups` 指向 `crio.service`。節點的 `kubeReserved` 不在 image 裡：tkctl 把 kubelet 的 drop-in 與加上 `--config-dir` 的 systemd drop-in 一起掛進節點（見[節點看到的規格](architecture.zh-TW.md#節點看到的規格)）。
 - **FRR**（Debian 的 `frr` 套件，10.x）與 `tk8s-apiserver-health.timer`：bgp 模式的 control plane 才啟用（`tkctl` 在 `kubeadm/frr` 寫入 `/etc/frr/frr.conf`、`/etc/tk8s/vip` 並 enable），image 裡兩者都是 disabled，worker 與 proxy 叢集不會碰到。timer 每秒打本機 `/readyz`，連續 3 次 ok 才把 VIP 放到 `lo`、連續 2 次失敗才拿掉；FRR 宣告的就是 lo 上的位址。
 - **不包含**：containerd、預載的容器 image（叢集的 image 來自共用 image store）、kind 的任何元件。image 約 671 MB。
 
@@ -43,7 +45,7 @@ CI 的 `release` workflow 在每個 tag 以同一份配方建兩個支援版本�
 建叢集需要的 image（control plane、Cilium、metrics-server、local-path、`verify` 的測試 image）由主機拉一次，放在 `/opt/taroko/images/<K8s 版本>/`，每個節點容器以唯讀掛在 `/var/lib/containers/shared`，CRI-O 把它當 additional image store：查 image 先看這裡，有就直接用，沒有才照常 pull 進節點自己的 `/var`。
 
 - 第一次 `tkctl create cluster` 多花一次下載（約 2 GB、一兩分鐘），之後每個叢集、每個節點都是零下載；`--k8s` 不同版本各有一個目錄。
-- 離線的教室先在有網路時 `tkctl pull images` 與 `tkctl create cluster --phase nodes/cni-plugins`（CNI plugins 不在 store 裡），上課時 `TK_OFFLINE=1 tkctl create cluster`：缺任何 image 會直接列出而不嘗試下載。CI 的 e2e 就是這樣建的。`--gvisor` 的叢集另外需要 gVisor 的下載，目前不受 `TK_OFFLINE` 管。
+- 離線時 `TK_OFFLINE=1 tkctl create cluster` 缺任何 image 會直接列出而不嘗試下載，步驟見[離線建叢集](../guides/offline.zh-TW.md)。CI 的 e2e 就是這樣建的。
 - 唯讀是刻意的：多個 CRI-O 寫同一個 store 沒有安全的用法（節點沒乾淨關機時 `crio wipe` 會清空整個 storage 目錄）。學員 `kubectl run` 自行拉取的 image 進節點本身的 volume，不會污染共用目錄。
 - 清單不是手寫的：`tkctl get images --k8s <版本>` 從 `versions.yaml`、node image 裡的 `kubeadm config images list`、`cilium install --dry-run` 與 `manifests/` 動態計算（算這份清單要用到 node image 與 cilium CLI，所以 `get images` 只看不拉：兩者不在主機上時會請你先跑 `tkctl pull images`；輸出的前兩列是 node image 與 router image 在主機上的狀態，其餘是 store 的清單）。
 - 建叢集時主機要套用的 manifest 也都在 repo 裡：Gateway API CRD、metrics-server manifest 與 Cilium 的 Helm chart 由 `scripts/vendor-manifests.sh` 放進 `manifests/`，升版時重新執行一次；cilium CLI 不會再向 helm.cilium.io 下載 chart。
@@ -52,4 +54,6 @@ CI 的 `release` workflow 在每個 tag 以同一份配方建兩個支援版本�
 
 ## router image
 
-每個叢集的 router 跑 `ghcr.io/tarokolabs/tk8s/router:<建置編號>`，配方在 `images/router/`。VyOS 沒有可直接跑的容器 image，只有 nightly 的 ISO，所以配方把 ISO 裡的 `live/filesystem.squashfs` 取出來當 rootfs，mask 掉容器裡起不來的 auditd 與 rsyslog，`STOPSIGNAL SIGRTMIN+3`、`CMD /sbin/init`，約 1.8 GB。`versions.yaml` 的 `vyos` 是 nightly tag 去掉 `-rolling` 的建置編號，`vyos_sha256` 是 ISO 的 checksum；每次發版推到當時最新的 nightly，release 跟節點 image 一起建、推 GHCR、digest 進 release notes。tag 沒發布時 `tkctl pull images` 會從 ISO 本地建（下載 641 MB，幾分鐘）。它跑在主機的 podman storage，不進共用 store。
+每個叢集的 router 跑 `ghcr.io/tarokolabs/tk8s/router:<建置編號>`，配方在 `images/router/`。VyOS 沒有可直接跑的容器 image，只有 nightly 的 ISO，所以配方把 ISO 裡的 `live/filesystem.squashfs` 取出來當 rootfs，mask 掉容器裡起不來的 auditd 與 rsyslog，`STOPSIGNAL SIGRTMIN+3`、`CMD /sbin/init`，約 1.8 GB。
+
+`versions.yaml` 的 `vyos` 是 nightly tag 去掉 `-rolling` 的建置編號，`vyos_sha256` 是 ISO 的 checksum；每次發版推到當時最新的 nightly，release 跟節點 image 一起建、推 GHCR、digest 進 release notes。tag 沒發布時 `tkctl pull images` 會從 ISO 本地建（下載 641 MB，幾分鐘）。它跑在主機的 podman storage，不進共用 store。
