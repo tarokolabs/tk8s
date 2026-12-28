@@ -1,5 +1,10 @@
-"""[gateway-api]: GatewayClass, a Gateway with an LB-IPAM address, HTTPRoute, X-Forwarded-For
-and TCPRoute reachable from the host."""
+"""[gateway-api]: GatewayClass, a Gateway with an LB-IPAM address announced on L2, HTTPRoute,
+X-Forwarded-For and TCPRoute reachable from the host.
+
+The Gateway has only its HTTP listener until the TCPRoute check: a TCPRoute makes the operator
+mirror the backend endpoints into the Gateway's Service, which hid an HTTP-only Gateway that was
+never announced (externalTrafficPolicy Local). The host's curl alone cannot tell either: an ARP
+entry left from the previous run's Gateway on the same address still reaches a node."""
 
 import time
 
@@ -44,9 +49,38 @@ def check_gateway(r: Report) -> None:
     r.gateway_ip = addr()
     if not r.gateway_ip:
         r.ng("Gateway address", "LB-IPAM assigned no IP")
+        return
+    r.ok(f"Gateway programmed ({r.gateway_ip})")
+    check_announced(r)
+    time.sleep(r.ctx.options.poll_slow)
+
+
+LEASE = f"cilium-l2announce-{NS}.cilium-gateway-gw"
+
+
+def check_announced(r: Report) -> None:
+    """Some node holds the L2 announcement lease of the HTTP-only Gateway's address. On the
+    bridge driver the hosts answer ARP for the pool themselves and Cilium announces nothing."""
+    if r.ctx.require_cluster().is_bridge:
+        r.skip("Gateway address announced", "the hosts answer ARP on the bridge driver")
+        return
+
+    def holder() -> str:
+        _, out = r.kubectl(
+            "-n", "kube-system", "get", "lease", LEASE, "-o", "jsonpath={.spec.holderIdentity}"
+        )
+        return out.strip()
+
+    r.poll(r.timeout // 5, lambda: bool(holder()))
+    node = holder()
+    if node:
+        r.ok(f"Gateway address announced by {node}")
     else:
-        r.ok(f"Gateway programmed ({r.gateway_ip})")
-        time.sleep(r.ctx.options.poll_slow)
+        r.ng(
+            "Gateway address announced",
+            f"no node holds lease {LEASE} (kube-system); "
+            "externalTrafficPolicy Local on the Gateway's Service?",
+        )
 
 
 def check_httproute(r: Report) -> None:
@@ -108,12 +142,20 @@ def check_xff(r: Report) -> None:
 
 
 def check_tcproute(r: Report) -> None:
-    """Polled like the HTTPRoute: on a fresh cluster the TCP listener is programmed a little
-    after the HTTP one (seen on the lab: the first verify after create missed it once)."""
+    """The TCP listener is added here, after the HTTP checks, so it starts from nothing: the
+    operator, Envoy and the Service port all have to catch up. Polled on the whole verify budget
+    rather than a few tries (seen on the lab even when the listener had a head start: the first
+    verify after create missed it once)."""
     if not r.gateway_ip:
         return
+    rc, _ = r.kubectl(
+        "apply", "-n", NS, "-f", "-", input=template(r.ctx.paths.home, "verify/gateway-tcp.yaml")
+    )
+    if rc != 0:
+        r.ng("TCPRoute", "kubectl apply of the TCP listener and route failed")
+        return
     tcp = ""
-    for _ in range(r.tries(6)):
+    for _ in range(max(r.timeout // 5, 1)):
         tcp = r.ctx.host.run(
             ["curl", "-s", "-m", "8", f"http://{r.gateway_ip}:9000/hostname"],
             capture=True,

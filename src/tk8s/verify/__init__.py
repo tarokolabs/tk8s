@@ -48,7 +48,11 @@ CHECKS = [
     ("gvisor-network", "the kubernetes API reachable from a gVisor sandbox", check_gvisor_network),
     ("router", "the router healthy with every joined control plane behind it", check_router),
     ("gatewayclass", "GatewayClass cilium Accepted", check_gatewayclass),
-    ("gateway", "a Gateway programmed by LB-IPAM", check_gateway),
+    (
+        "gateway",
+        "a Gateway programmed by LB-IPAM, its address announced on L2",
+        check_gateway,
+    ),
     ("httproute", "an HTTPRoute reachable from the host", check_httproute),
     ("xff", "X-Forwarded-For carries the client IP", check_xff),
     ("tcproute", "a TCPRoute reachable from the host", check_tcproute),
