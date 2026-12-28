@@ -64,7 +64,7 @@ def test_wanted_is_derived_sorted_and_unique(ctx: Context, host: FakeHost) -> No
     assert "quay.io/cilium/certgen:v0.4.13@sha256:eeee" in w
     assert f"registry.k8s.io/kube-apiserver:v{K8S}" in w
     assert "quay.io/cilium/cilium:v1.20.4@sha256:aaaa" in w
-    assert "registry.k8s.io/metrics-server/metrics-server:v0.9.1" in w
+    assert "registry.k8s.io/metrics-server/metrics-server:v0.9.2" in w
     assert "docker.io/rancher/local-path-provisioner:v0.0.39" in w
     assert "haproxy" not in " ".join(w) and ctx.versions.verify_alpine in w
     kube = next(c for c in host.calls if c.argv[:2] == ["podman", "run"])

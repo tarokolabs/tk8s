@@ -387,7 +387,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-router-1
-Image=ghcr.io/tarokolabs/tk8s/router:2026.12.15-0019
+Image=ghcr.io/tarokolabs/tk8s/router:2026.12.24-0014
 # The container's hostname must be the one config.boot sets: VyOS runs sudo at every commit and a
 # hostname it cannot resolve stalls the boot for minutes.
 HostName=bridge-router-1
@@ -800,7 +800,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-router-2
-Image=ghcr.io/tarokolabs/tk8s/router:2026.12.15-0019
+Image=ghcr.io/tarokolabs/tk8s/router:2026.12.24-0014
 # The container's hostname must be the one config.boot sets: VyOS runs sudo at every commit and a
 # hostname it cannot resolve stalls the boot for minutes.
 HostName=bridge-router-2
@@ -1212,7 +1212,7 @@ PartOf=bridge.target
 
 [Container]
 ContainerName=bridge-router-3
-Image=ghcr.io/tarokolabs/tk8s/router:2026.12.15-0019
+Image=ghcr.io/tarokolabs/tk8s/router:2026.12.24-0014
 # The container's hostname must be the one config.boot sets: VyOS runs sudo at every commit and a
 # hostname it cannot resolve stalls the boot for minutes.
 HostName=bridge-router-3

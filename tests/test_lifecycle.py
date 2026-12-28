@@ -129,7 +129,7 @@ def test_describe_running_cluster_asks_kubectl_with_the_cluster_kubeconfig(
     r = host.responses
     r[
         ("kubectl", "--request-timeout=5s", "-n", "kube-system", "get", "deploy", "metrics-server")
-    ] = Result(0, "registry.k8s.io/metrics-server/metrics-server:v0.9.1", "")
+    ] = Result(0, "registry.k8s.io/metrics-server/metrics-server:v0.9.2", "")
     svc = (
         "kubectl",
         "--request-timeout=5s",
@@ -153,7 +153,7 @@ def test_describe_running_cluster_asks_kubectl_with_the_cluster_kubeconfig(
     lifecycle.describe(ctx, c, None)
     out = "\n".join(host.lines)
     assert "State:       Running" in out
-    assert "  metrics-server  v0.9.1" in out and "  local-path      not installed" in out
+    assert "  metrics-server  v0.9.2" in out and "  local-path      not installed" in out
     assert "  runtimeclass    none" in out and "Paths:" in out  # a failing kubectl never aborts
     assert (
         "  ingress         172.22.0.201  (IngressClass cilium, default; "

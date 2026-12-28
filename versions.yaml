@@ -11,7 +11,7 @@ crio:
 cilium: "1.20.6"
 cilium_cli: "v0.20.3"
 cni_plugins: "v1.10.0"
-metrics_server: "v0.9.1"
+metrics_server: "v0.9.2"
 local_path_provisioner: "v0.0.39"
 # gVisor release (single gvisor.tar.zstd per release); installed into nodes by addons:gvisor.
 # Not the newest on purpose: 20261019.0 is the last one that runs under CRI-O. From 20261026.0 runsc
@@ -23,10 +23,10 @@ gateway_api: "v1.6.3"
 # images/router/; the apiserver load balancer and, from Plan 2 on, the BGP router). The build
 # number is the nightly tag without "-rolling"; the checksum is of the generic-amd64 ISO. Move
 # both to the newest nightly at every release.
-vyos: "2026.12.15-0019"
-vyos_sha256: "a3f29f4559ec2a443f370cacefa5d0037534b2af144013a1b0c63ac6c5d76750"
+vyos: "2026.12.24-0014"
+vyos_sha256: "ed8184f90b56282b5ed61c6300b7b4d801cd94c7245bcdf6e310211ce22819f7"
 # crun for the e2e runner only (Ubuntu 24.04 ships 1.14, too old for podman 5); nodes get crun from CRI-O
-crun: "1.31"
+crun: "1.32"
 # podman built from source on the e2e runner (Ubuntu 24.04 ships 4.9); hosts need >= 5.4
 podman: "5.8.11"
 # uv for install.sh: fetches Python 3.14 and the locked dependencies; the release tarball is
@@ -34,5 +34,5 @@ podman: "5.8.11"
 uv: "0.14.0"
 # Images used by tkctl verify's test pods
 verify_busybox: "docker.io/library/busybox:1.38.0"
-verify_alpine: "docker.io/library/alpine:3.24"
-verify_agnhost: "registry.k8s.io/e2e-test-images/agnhost:2.67.0"
+verify_alpine: "docker.io/library/alpine:3.25"
+verify_agnhost: "registry.k8s.io/e2e-test-images/agnhost:2.68.0"
