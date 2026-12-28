@@ -142,15 +142,20 @@ def check_xff(r: Report) -> None:
 
 
 def check_tcproute(r: Report) -> None:
-    """Polled like the HTTPRoute: on a fresh cluster the TCP listener is programmed a little
-    after the HTTP one (seen on the lab: the first verify after create missed it once)."""
+    """The TCP listener is added here, after the HTTP checks, so it starts from nothing: the
+    operator, Envoy and the Service port all have to catch up. Polled on the whole verify budget
+    rather than a few tries (seen on the lab even when the listener had a head start: the first
+    verify after create missed it once)."""
     if not r.gateway_ip:
         return
-    r.kubectl(
+    rc, _ = r.kubectl(
         "apply", "-n", NS, "-f", "-", input=template(r.ctx.paths.home, "verify/gateway-tcp.yaml")
     )
+    if rc != 0:
+        r.ng("TCPRoute", "kubectl apply of the TCP listener and route failed")
+        return
     tcp = ""
-    for _ in range(r.tries(6)):
+    for _ in range(max(r.timeout // 5, 1)):
         tcp = r.ctx.host.run(
             ["curl", "-s", "-m", "8", f"http://{r.gateway_ip}:9000/hostname"],
             capture=True,

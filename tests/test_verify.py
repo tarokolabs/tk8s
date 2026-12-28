@@ -1063,3 +1063,15 @@ def test_gateway_announcement_is_skipped_on_the_bridge_driver(
     out = [line for h in hosts.values() for line in h.lines]
     assert "SKIP  Gateway address announced — the hosts answer ARP on the bridge driver" in out
     assert not any(c.argv[3:5] == ["get", "lease"] for h in hosts.values() for c in h.calls)
+
+
+def test_tcproute_check_names_a_failed_apply(ctx: Context, host: FakeHost) -> None:
+    healthy(ctx, host)
+    host.responses[("kubectl", "apply", "-n", "tk-verify", "-f", "-")] = [
+        Result(0, "", ""),  # the HTTP-only Gateway
+        Result(1, "", "boom"),  # the TCP listener and route
+    ]
+    assert verify.run(ctx, only="tcproute") == 1
+    assert lines(host, "FAIL  ") == [
+        "FAIL  TCPRoute — kubectl apply of the TCP listener and route failed"
+    ]
