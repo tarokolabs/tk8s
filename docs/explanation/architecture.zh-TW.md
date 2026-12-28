@@ -220,7 +220,7 @@ preempt 開著：router-1 回來就搶回 MASTER，但帶 `preempt-delay 10`。�
 
 **Ingress**：`ingressController.enabled=true`、`default=true`（IngressClass `cilium` 標成預設，教材的 `Ingress` 不用寫 `ingressClassName`）、`loadbalancerMode=shared`（全叢集一個 `kube-system/cilium-ingress` LoadBalancer Service，所有 Ingress 共用那個位址；`dedicated` 每個 Ingress 一個位址，bridge 驅動的 5 個撐不住）。
 
-- 這個 Service 的 `externalTrafficPolicy` 留 chart 預設的 `Cluster`：它的 EndpointSlice 只有一個假 endpoint（192.192.192.192），設成 `Local` 時沒有任何節點算「有本地 endpoint」，L2 announcer 就不宣告它的位址（lab 實測：位址配到了、ARP 沒人回）；Gateway 的 Service 則由 operator 把後端 pod IP 鏡射進 EndpointSlice，所以 `Local` 在那裡可行。
+- 這個 Service 的 `externalTrafficPolicy` 留 chart 預設的 `Cluster`：它的 EndpointSlice 只有一個假 endpoint（192.192.192.192），設成 `Local` 時沒有任何節點算「有本地 endpoint」，L2 announcer 就不宣告它的位址（lab 實測：位址配到了、ARP 沒人回）。Gateway 的 Service 處境相同（operator 只在有 TCPRoute 時才把後端 pod IP 鏡射進去），所以 Gateway API 的 Service 也用 `Cluster`：tkctl 設 `gatewayAPI.externalTrafficPolicy=Cluster`。設 `Local` 時，只有 HTTP 路由的 Gateway 拿得到位址卻從不被宣告；verify 現在會在掛上 TCPRoute 之前，先確認有節點持有它的 L2 lease。
 - 資料面就是 Gateway API 用的 `cilium-envoy` DaemonSet，沒有新 image；流量進到哪個節點就交給那個節點自己的 Envoy（`cilium-dbg service list` 看到的後端是 `127.0.0.1:<proxy port>`），不跨節點、不 SNAT，客戶端 IP 一樣看得到。
 - 代價是 `default-pool` 在 cni 階段就被拿走 1 個位址（單主機 `.201`–`.219` 剩 18，bridge 的 5 個剩 4）。
 

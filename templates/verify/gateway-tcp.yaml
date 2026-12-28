@@ -1,0 +1,19 @@
+# Applied by the tcproute check, after the HTTP checks: a TCPRoute makes the operator mirror the
+# backend endpoints into the Gateway's Service, which would hide an HTTP-only Gateway that is
+# never announced.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: gw}
+spec:
+  gatewayClassName: cilium
+  listeners:
+  - {name: http, protocol: HTTP, port: 80}
+  - {name: tcp, protocol: TCP, port: 9000, allowedRoutes: {kinds: [{kind: TCPRoute}]}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata: {name: tcp}
+spec:
+  parentRefs: [{name: gw, sectionName: tcp}]
+  rules:
+  - backendRefs: [{name: echo, port: 8080}]

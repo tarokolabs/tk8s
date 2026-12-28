@@ -57,13 +57,15 @@ def tkctl_settings(ctx: Context, datapath: Datapath) -> list[str]:
         "bpf.masquerade=true",
         "bpf.lbExternalClusterIP=true",
         "gatewayAPI.enabled=true",
-        "gatewayAPI.externalTrafficPolicy=Local",
+        # A Gateway's Service has only the dummy endpoint 192.192.192.192 (the operator mirrors
+        # backends in for TCPRoute alone), so under Local the L2 announcer finds no node with a
+        # local backend and never announces an HTTP-only Gateway (seen on the lab: Programmed,
+        # an address, no lease, unreachable from the host). Cluster keeps the client IP anyway:
+        # traffic landing on a node goes to that node's own Envoy, which writes X-Forwarded-For.
+        "gatewayAPI.externalTrafficPolicy=Cluster",
         # Ingress through the same Envoy: one shared LoadBalancer address for every Ingress (a
         # dedicated one each would exhaust the bridge driver's 5), IngressClass cilium by default.
-        # Its Service keeps externalTrafficPolicy Cluster: the shared Service has only a dummy
-        # endpoint, so under Local no node would L2-announce its address (the Gateway's Service
-        # gets the backend endpoints mirrored in, which is why Local works there). Traffic landing
-        # on a node goes to that node's own Envoy, so the client IP is kept anyway.
+        # Its Service keeps the chart's externalTrafficPolicy Cluster for the same reason.
         "ingressController.enabled=true",
         "ingressController.default=true",
         "ingressController.loadbalancerMode=shared",

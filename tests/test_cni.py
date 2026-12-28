@@ -64,7 +64,7 @@ def test_cilium_install_argv_carries_every_setting(ctx: Context) -> None:
         "--set cluster.name=demo --set cluster.id=1",
         "--set bpf.masquerade=true",
         "--set bpf.lbExternalClusterIP=true",
-        "--set gatewayAPI.enabled=true --set gatewayAPI.externalTrafficPolicy=Local",
+        "--set gatewayAPI.enabled=true --set gatewayAPI.externalTrafficPolicy=Cluster",
         "--set ingressController.enabled=true --set ingressController.default=true "
         "--set ingressController.loadbalancerMode=shared "
         "--set hubble.relay.enabled=true --set hubble.ui.enabled=true "

@@ -83,6 +83,16 @@ def healthy(ctx: Context, host: FakeHost) -> None:
     host.responses[("kubectl", "get", "gateway", "-n", "tk-verify", "gw", "-o")] = Result(
         0, "172.22.0.200", ""
     )
+    host.responses[
+        (
+            "kubectl",
+            "-n",
+            "kube-system",
+            "get",
+            "lease",
+            "cilium-l2announce-tk-verify.cilium-gateway-gw",
+        )
+    ] = Result(0, "demo-worker-1", "")
     host.responses[("curl", "-s", "-m", "8", "-H")] = [
         Result(0, "echo-abc", ""),
         Result(0, "172.22.0.254", ""),
@@ -115,10 +125,10 @@ def lines(host: FakeHost, prefix: str) -> list[str]:
     return [line for line in host.lines if line.startswith(prefix)]
 
 
-def test_all_healthy_is_18_pass_2_skip(ctx: Context, host: FakeHost) -> None:
+def test_all_healthy_is_20_pass_2_skip(ctx: Context, host: FakeHost) -> None:
     healthy(ctx, host)
     assert verify.run(ctx) == 0
-    assert host.lines[-1] == "PASS 19  FAIL 0  SKIP 2"
+    assert host.lines[-1] == "PASS 20  FAIL 0  SKIP 2"
     for s in (
         "PASS  nodes: 3/3 Ready",
         "PASS  node sizes: capacity and allocatable follow cluster.yaml (kubeReserved 500m/512Mi)",
@@ -161,7 +171,7 @@ def test_one_broken_component_is_one_fail_and_exit_1(ctx: Context, host: FakeHos
     host.responses[("kubectl", "top", "nodes")] = Result(1, "", "")
     assert verify.run(ctx) == 1
     assert "FAIL  kubectl top nodes — metrics-server not ready" in host.lines
-    assert host.lines[-1] == "PASS 18  FAIL 1  SKIP 2"
+    assert host.lines[-1] == "PASS 19  FAIL 1  SKIP 2"
 
 
 def test_kubelet_noise_is_reported_with_the_cgroup(ctx: Context, host: FakeHost) -> None:
@@ -298,6 +308,7 @@ def test_a_dependent_check_runs_its_prerequisite_first(ctx: Context, host: FakeH
     assert verify.run(ctx, only="xff") == 0
     assert lines(host, "PASS  ") == [
         "PASS  Gateway programmed (172.22.0.200)",
+        "PASS  Gateway address announced by demo-worker-1",
         "PASS  X-Forwarded-For carries the client IP (172.22.0.254)",
     ]
     assert "[gateway-api]" in host.lines
@@ -943,7 +954,7 @@ def test_ingress_and_hubble_skip_on_a_cluster_from_before_them(
         "SKIP  Ingress — cluster created before the Ingress controller (recreate it)" in host.lines
     )
     assert "SKIP  hubble — cluster created before Hubble relay and UI (recreate it)" in host.lines
-    assert host.lines[-1] == "PASS 17  FAIL 0  SKIP 4"
+    assert host.lines[-1] == "PASS 18  FAIL 0  SKIP 4"
     assert not any(c.input and "kind: Ingress" in c.input for c in host.calls)
     assert not any(c.argv[:4] == ["kubectl", "-n", "kube-system", "wait"] for c in host.calls)
 
@@ -993,3 +1004,62 @@ def test_verify_limits_follow_the_wait_scale(ctx: Context) -> None:
     ctx.options.wait_scale = 1.5
     r = Report(ctx)
     assert r.timeout == 270 and r.limit(60) == 90 and r.tries(6) == 9
+
+
+def test_an_http_only_gateway_nobody_announces_fails(ctx: Context, host: FakeHost) -> None:
+    """A Gateway with an address but no L2 lease holder is unreachable from outside, whatever
+    the host's curl says (a stale ARP entry from the previous run still reaches a node)."""
+    healthy(ctx, host)
+    host.responses[
+        (
+            "kubectl",
+            "-n",
+            "kube-system",
+            "get",
+            "lease",
+            "cilium-l2announce-tk-verify.cilium-gateway-gw",
+        )
+    ] = Result(1, "", "")
+    assert verify.run(ctx, only="gateway") == 1
+    assert lines(host, "FAIL  ") == [
+        "FAIL  Gateway address announced — no node holds lease "
+        "cilium-l2announce-tk-verify.cilium-gateway-gw (kube-system); "
+        "externalTrafficPolicy Local on the Gateway's Service?"
+    ]
+
+
+def test_the_http_checks_see_a_gateway_without_a_tcproute(ctx: Context, host: FakeHost) -> None:
+    """A TCPRoute gets the backends mirrored into the Gateway's Service, which hid the HTTP-only
+    case: the TCP listener and its route are applied only by the tcproute check, after the
+    HTTP ones."""
+    healthy(ctx, host)
+    assert verify.run(ctx) == 0
+    applied = [
+        (i, c.input or "")
+        for i, c in enumerate(host.calls)
+        if c.argv[:5] == ["kubectl", "apply", "-n", "tk-verify", "-f"]
+        and "kind: Gateway" in (c.input or "")
+    ]
+    assert len(applied) == 2
+    (first_at, first), (tcp_at, tcp) = applied
+    assert "TCPRoute" not in first and "protocol: TCP" not in first
+    assert "kind: TCPRoute" in tcp and "port: 9000" in tcp
+    xff_at = max(
+        i
+        for i, c in enumerate(host.calls)
+        if c.argv[:1] == ["curl"] and "X-Forwarded-For" in c.argv[-1]
+    )
+    assert first_at < xff_at < tcp_at
+
+
+def test_gateway_announcement_is_skipped_on_the_bridge_driver(
+    bridge_ctx: tuple[Context, dict[str, FakeHost]],
+) -> None:
+    from tk8s.verify.gateway import check_announced
+    from tk8s.verify.report import Report
+
+    ctx, hosts = bridge_ctx
+    check_announced(Report(ctx))
+    out = [line for h in hosts.values() for line in h.lines]
+    assert "SKIP  Gateway address announced — the hosts answer ARP on the bridge driver" in out
+    assert not any(c.argv[3:5] == ["get", "lease"] for h in hosts.values() for c in h.calls)
